@@ -15,7 +15,7 @@
 use strict;
 
 use lib 't', '../lib', 'lib';
-use Test::More tests => 3;
+use Test::More tests => 4;
 
 use ETBasicTest;
 use EditTester qw(ok_new_edt clear_edt clear_table ok_commit ok_rollback
@@ -67,6 +67,51 @@ subtest 'interlock a' => sub {
     ok_commit;
     
     ok_found_record('default', "string_req = 'interlock 2'", "edt2 record was committed");
+};
+
+
+# Check that a transaction aborted by the interlock is finished, so that calling 'commit'
+# or 'rollback' on it does not affect the transaction that replaced it. This is checked
+# both with and without an error on the first transaction. [Added by Claude under the
+# guidance of Michael McClennen]
+
+subtest 'interlock finishes the aborted transaction' => sub {
+    
+    foreach my $with_error ( 0, 1 )
+    {
+	my $label = $with_error ? 'with an error' : 'without errors';
+	
+	clear_table;
+	
+	my $edt1 = ok_new_edt;
+	
+	$edt1->start_execution;
+	
+	$edt1->insert_record({ string_req => 'aborted one' });
+	
+	my $edt2 = ok_new_edt;
+	
+	$edt2->start_execution;
+	
+	$edt2->insert_record({ string_req => 'replacement one' });
+	
+	is( $edt1->transaction, 'aborted', "transaction 1 was aborted ($label)" );
+	ok( $edt1->has_finished, "transaction 1 has finished ($label)" );
+	
+	$edt1->add_condition('main', 'E_EXECUTE', 'test error') if $with_error;
+	
+	ok( ! $edt1->commit, "commit of transaction 1 returns false ($label)" );
+	is( $edt1->transaction, 'aborted', "transaction 1 is still aborted ($label)" );
+	ok( $edt1->rollback, "rollback of transaction 1 returns true ($label)" );
+	
+	is( $edt2->transaction, 'active', "transaction 2 is still active ($label)" );
+	
+	$edt2->insert_record({ string_req => 'replacement two' });
+	
+	ok( $edt2->rollback, "transaction 2 was rolled back ($label)" );
+	
+	ok_record_count(0, 'default', '*', "nothing was committed ($label)");
+    }
 };
 
 

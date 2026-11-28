@@ -410,4 +410,28 @@ subtest 'DDL statements' => sub {
     
     is( $edt->exec_count, 2, "the executed statement is counted" );
     is( $edt->fail_count, 1, "the failed statement is counted" );
+    
+    # CREATE TEMPORARY TABLE and DROP TEMPORARY TABLE do not commit the transaction, so
+    # they are executed in order, and later statements can use the temporary table.
+    # [Added by Claude under the guidance of Michael McClennen]
+    
+    my ($test_db) = $TABLE{EDT_TEST} =~ /^(\w+)\./;
+    
+    ok( $edt->_is_ddl_statement("CREATE TABLE $test_db.edt_temp (a int)"),
+	"CREATE TABLE is held" );
+    ok( ! $edt->_is_ddl_statement("CREATE TEMPORARY TABLE $test_db.edt_temp (a int)"),
+	"CREATE TEMPORARY TABLE is not held" );
+    ok( ! $edt->_is_ddl_statement(" /* c */ drop temporary table if exists $test_db.edt_temp"),
+	"DROP TEMPORARY TABLE is not held" );
+    
+    $edt = ok_new_edt;
+    
+    $edt->insert_record('EDT_TEST', { string_req => 'with temporary' });
+    $edt->do_sql("CREATE TEMPORARY TABLE $test_db.edt_temp (a int)");
+    $edt->do_sql("INSERT INTO $test_db.edt_temp (a) VALUES (1)");
+    $edt->do_sql("DROP TEMPORARY TABLE $test_db.edt_temp");
+    
+    ok_commit("a transaction that uses a temporary table commits");
+    
+    ok_found_record('EDT_TEST', "string_req = 'with temporary'", "the insert was committed");
 };

@@ -18,7 +18,7 @@
 use strict;
 
 use lib 't', '../lib', 'lib';
-use Test::More tests => 10;
+use Test::More tests => 11;
 
 use ETBasicTest;
 use ETTrivialClass;
@@ -329,6 +329,40 @@ subtest 'connection lost' => sub {
 };
 
 
+# Check what happens if the connection is lost before the transaction starts, on a
+# handle that does not reconnect. Only the failure to start the transaction is reported:
+# the rollback that follows cannot succeed, and is not needed, because the database rolls
+# back any transaction on a connection that is lost. [Added by Claude under the guidance
+# of Michael McClennen]
+
+subtest 'connection lost before the transaction starts' => sub {
+    
+    my $lost_dbh = $dbh->clone({ mariadb_auto_reconnect => 0 })
+	|| die "could not clone the database handle";
+    
+    my $edt = ETBasicTest->new($lost_dbh, { allows => [ 'SILENT_MODE' ] });
+    
+    $edt->insert_record('EDT_TEST', { string_req => 'never started' });
+    
+    my ($id) = $lost_dbh->selectrow_array('SELECT CONNECTION_ID()');
+    
+    $dbh->do("KILL CONNECTION $id");
+    
+    my $result = eval { $edt->commit };
+    
+    ok( ! $@, "commit does not throw an exception" );
+    
+    ok( ! $result, "commit returns false" );
+    
+    is( $edt->status, 'failed', "the transaction status is 'failed'" );
+    
+    ok_has_one_condition($edt, 'main', 'E_EXECUTE', qr/starting the transaction/,
+			 "only the failure to start the transaction is reported");
+    
+    ok( ! $lost_dbh->{Active}, "the handle whose connection was lost has been disconnected" );
+};
+
+
 # Check what happens if the database rolls back the transaction because of a deadlock. A
 # second connection locks the same two records as the transaction, in the opposite order.
 # It also modifies many other records, so that the database chooses the transaction as
@@ -336,16 +370,30 @@ subtest 'connection lost' => sub {
 # the remaining actions must not be executed, because they would be committed without
 # the statements that were rolled back.
 
+# 
+# The last case also has a cleanup_action method that executes a statement, which starts
+# a new database transaction after the rollback. The rollback must still be detected.
+# [Added by Claude under the guidance of Michael McClennen]
+
 subtest 'deadlock' => sub {
     
-    foreach my $allowance ( '', 'PROCEED' )
+    foreach my $case ( '', 'PROCEED', 'PROCEED cleanup' )
     {
+	my ($allowance, $cleanup) = split / /, $case;
+	
 	clear_table('EDT_TEST');
 	clear_table('EDT_SUB');
 	
 	sql_command("INSERT INTO <<EDT_TEST>> (test_no, string_req) VALUES (5, 'five'), (6, 'six')");
 	
 	my $label = $allowance ? " with $allowance" : "";
+	$label .= " and a cleanup statement" if $cleanup;
+	
+	no warnings 'redefine';
+	
+	local *ETBasicTest::cleanup_action = sub {
+	    $_[0]->dbh->do("DELETE FROM $TABLE{EDT_SUB} WHERE name = 'no such name'");
+	} if $cleanup;
 	
 	my $edt_dbh = $dbh->clone || die "could not clone the database handle";
 	my $other_dbh = $dbh->clone || die "could not clone the database handle";
