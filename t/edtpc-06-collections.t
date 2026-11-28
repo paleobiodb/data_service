@@ -17,7 +17,7 @@
 use strict;
 
 use lib 't', '../lib', 'lib';
-use Test::More tests => 25;
+use Test::More tests => 26;
 
 use File::Temp qw(tempdir);
 
@@ -903,6 +903,66 @@ subtest 'permissions' => sub {
     ok_has_condition('E_PERMISSION', "the refusal was reported");
     
     ok_no_record('COLLECTION_DATA', "collection_name = 'Guest collection'");
+};
+
+
+# A delete of an occurrence or reidentification is authorized against the collection it
+# belongs to, whatever collection_id is given with it. A guest may not modify any
+# collection, so a guest may not delete them even by naming a collection that does not
+# exist. [Added by Claude under the guidance of Michael McClennen]
+
+subtest 'delete occurrences with another collection_id' => sub {
+    
+    my $coll = new_collection();
+    
+    ok( $coll, "a collection was inserted" ) || return;
+    
+    my $edt = ok_new_edt(class => 'CollectionEdit', permission => perm('ENTERER', 'OCCURRENCE_DATA'));
+    
+    $edt->insert_record('OCCURRENCE_DATA', { collection_id => $coll, reference_id => 5,
+					     identified_name => 'Tyrannosaurus rex' });
+    
+    ok_commit("an occurrence was inserted") || return;
+    
+    my ($occ) = $edt->inserted_keys;
+    
+    $edt = ok_new_edt(class => 'CollectionEdit', permission => perm('ENTERER', 'REID_DATA'));
+    
+    $edt->initialize_occs({ $occ => 1 }, { });
+    
+    $edt->insert_record('REID_DATA', { occurrence_id => $occ, collection_id => $coll,
+				       reference_id => 6, identified_name => 'Tyrannosaurus cf. rex' });
+    
+    ok_commit("a reidentification was inserted") || return;
+    
+    my ($reid) = $edt->inserted_keys;
+    
+    foreach my $coll_id ( 999999, $coll )
+    {
+	$edt = ok_new_edt(class => 'CollectionEdit', permission => perm('GUEST', 'OCCURRENCE_DATA'));
+	
+	$edt->initialize_occs({ $occ => 1 }, { });
+	
+	$edt->delete_record('OCCURRENCE_DATA', { occurrence_id => $occ,
+						 collection_id => $coll_id });
+	
+	ok_failed_commit("a guest cannot delete the occurrence, giving collection $coll_id");
+	
+	ok_has_one_condition('E_PERMISSION', "the refusal was reported");
+	
+	$edt = ok_new_edt(class => 'CollectionEdit', permission => perm('GUEST', 'REID_DATA'));
+	
+	$edt->initialize_occs({ }, { $reid => 1 });
+	
+	$edt->delete_record('REID_DATA', { reid_id => $reid, collection_id => $coll_id });
+	
+	ok_failed_commit("a guest cannot delete the reidentification, giving collection $coll_id");
+	
+	ok_has_one_condition('E_PERMISSION', "the refusal was reported");
+    }
+    
+    ok_found_record('OCCURRENCE_DATA', "occurrence_no = $occ");
+    ok_found_record('REID_DATA', "reid_no = $reid");
 };
 
 

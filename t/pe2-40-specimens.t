@@ -738,7 +738,23 @@ subtest 'bad values' => sub {
     
     $T->ok_error_like(qr/E_BAD_RECORD/, "got 'E_BAD_RECORD' with nearly empty record");
     $T->cmp_ok_errors('==', 1, "got one error");
-
+    
+    # An item in a list that is not an object gets E_BAD_RECORD and a 400 response, and
+    # an empty object is skipped rather than processed as a record. [Added by Claude under
+    # the guidance of Michael McClennen]
+    
+    $T->send_records("/specs/addupdate.json", "add records",
+		     json => [ { _label => 'a1' }, 'not a record' ], { no_check => 1 });
+    
+    $T->ok_response_code('400', "an item that is not an object gets a 400 response");
+    $T->ok_error_like(qr/E_BAD_RECORD.*cannot be decoded/, "got 'E_BAD_RECORD' for it");
+    
+    $T->send_records("/specs/addupdate.json", "add records", json => [ { } ],
+		     { no_check => 1 });
+    
+    $T->ok_response_code('200', "a list with only an empty object gets a 200 response");
+    $T->cmp_ok_errors('==', 0, "the empty object was not processed as a record");
+    
     # Now send one that is clearly a specimen but has missing fields.
     
     $bad_insert = { _label => 'a1',
