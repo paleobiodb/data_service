@@ -18,7 +18,7 @@
 use strict;
 
 use lib 't', '../lib', 'lib';
-use Test::More tests => 14;
+use Test::More tests => 15;
 
 use ETBasicTest;
 use EditTester qw(ok_new_edt ok_commit ok_failed_commit ok_no_conditions ok_no_errors
@@ -333,6 +333,60 @@ subtest 'orphaned subordinate records' => sub {
 	
 	is( $edt->action_ref('&_')->permission, $perm, "the action has permission '$perm'" );
     }
+};
+
+
+# Check that a delete of a subordinate record is authorized against the superior record
+# it is actually linked to, whatever link value is given with it. The user may modify
+# superior record 6 but not 5, and the subordinate record 1 is linked to 5. [Added by
+# Claude under the guidance of Michael McClennen]
+
+subtest 'delete with a different link value' => sub {
+    
+    reset_tables();
+    
+    local *ETBasicTest::check_row_permission = sub {
+	my ($edt, $table, $requested, $key_expr) = @_;
+	
+	return EditTransaction::Authorization::check_row_permission(@_)
+	    unless $table eq 'EDT_TEST';
+	
+	return $key_expr =~ /\b5\b/ ? 'none' : ('granted', 1);
+    };
+    
+    my $edt = ok_new_edt;
+    
+    $edt->delete_record('EDT_SUB', { aux_no => 1, test_no => 6 });
+    
+    ok_has_one_condition('&_', 'E_PERMISSION',
+			 "delete naming a superior record the user may modify is refused");
+    
+    $edt->delete_record('EDT_SUB', { aux_no => 1, test_no => 999 });
+    
+    ok_has_one_condition('&_', 'E_PERMISSION',
+			 "delete naming a superior record that does not exist is refused");
+    
+    $edt->insert_record('EDT_TEST', { _label => 'p', string_req => 'new' });
+    $edt->delete_record('EDT_SUB', { aux_no => 1, test_no => '&p' });
+    
+    ok_has_one_condition('&_', 'E_PERMISSION',
+			 "delete naming a new superior record is refused");
+    
+    ok_failed_commit("the transaction fails");
+    
+    ok_found_record('EDT_SUB', "aux_no = 1", "the subordinate record was not deleted");
+    
+    sql_command("INSERT INTO <<EDT_SUB>> (aux_no, test_no, name) VALUES (7, 6, 'sub seven')");
+    
+    $edt = ok_new_edt;
+    
+    $edt->delete_record('EDT_SUB', { aux_no => 7, test_no => 5 });
+    
+    ok_no_conditions('&_', "delete of a record linked to a permitted superior is accepted");
+    
+    ok_commit("the transaction commits");
+    
+    ok_no_record('EDT_SUB', "aux_no = 7", "the subordinate record was deleted");
 };
 
 
