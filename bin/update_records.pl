@@ -379,7 +379,9 @@ sub UpdateEODPTaxa {
 # now stored with the species name 'sp.' if it is linked to a genus or subgenus, or to no
 # taxon, and 'indet.' if it is linked to a taxon above the genus level. This routine gives
 # the existing records the species name they would have been given. Records whose genus
-# is informal, or which have no genus name at all, are left alone; the latter are listed.
+# is informal, which have no genus name at all, or whose collection does not exist are
+# left alone; the latter two are listed. [Changed by Claude under the guidance of Michael
+# McClennen: records whose collection does not exist are skipped.]
 # A record whose subspecies name is 'indet' and which has no species name gets the species
 # name 'indet.' and an empty subspecies name.
 
@@ -397,12 +399,19 @@ sub UpdateEmptySpecies {
     {
 	my $key = $table eq 'OCCURRENCE_DATA' ? 'occurrence_no' : 'reid_no';
 	
+	# The collection of each record is joined, so that a record whose collection does
+	# not exist can be skipped. Such an update would get E_NOT_FOUND, which would make
+	# the whole transaction fail. [Added by Claude under the guidance of Michael
+	# McClennen]
+	
 	my $rows = DBHashQuery($pbdb, <<~END_SQL);
-	    SELECT $key, genus_name, genus_reso, subspecies_name, taxon_no
-	    FROM $TABLE{$table}
-	    WHERE (species_name = '' or species_name is null) and
-	      coalesce(genus_reso, '') <> 'informal'
-	    ORDER BY $key
+	    SELECT r.$key, r.genus_name, r.genus_reso, r.subspecies_name, r.taxon_no,
+	           r.collection_no, c.collection_no as coll_found
+	    FROM $TABLE{$table} as r
+	        LEFT JOIN $TABLE{COLLECTION_DATA} as c using (collection_no)
+	    WHERE (r.species_name = '' or r.species_name is null) and
+	      coalesce(r.genus_reso, '') <> 'informal'
+	    ORDER BY r.$key
 	    END_SQL
 	
 	foreach my $row ( @$rows )
@@ -414,6 +423,17 @@ sub UpdateEmptySpecies {
 	    unless ( defined $row->{genus_name} && $row->{genus_name} ne '' )
 	    {
 		say "    Skipped $key $record_no, which has no genus name.";
+		$count{$table}{skipped}++;
+		next;
+	    }
+	    
+	    # A record whose collection does not exist is left alone, and listed. [Added by
+	    # Claude under the guidance of Michael McClennen]
+	    
+	    unless ( $row->{coll_found} )
+	    {
+		say "    Skipped $key $record_no, whose collection " .
+		    "'$row->{collection_no}' does not exist.";
 		$count{$table}{skipped}++;
 		next;
 	    }

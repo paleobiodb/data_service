@@ -930,6 +930,10 @@ sub quickParseIdentifiedName {
 # subgenus, and 'indet.' if it is above the genus level. A name that does not match any
 # taxon is taken to be a genus.
 #
+# This is called only for names without a species, which are matched to taxa at the
+# subgenus level or above. A species or subspecies name always has a species name.
+# [Added by Claude under the guidance of Michael McClennen]
+#
 # [Added by Claude under the guidance of Michael McClennen: moved here from
 # SpecimenEdit.pm, where it was the method default_species, so that CollectionEdit can use
 # it too.]

@@ -336,17 +336,23 @@ sub parse_body_records {
 	# Any item that is not an object will generate a dummy record. So will an empty object,
 	# but those get warnings rather than errors.
 	
+	# [Changed by Claude under the guidance of Michael McClennen: each case goes on to
+	# the next record. Before, an item that is not an object died at 'keys', and an
+	# empty object was also processed as a record.]
+	
 	unless ( ref $r eq 'HASH' )
 	{
 	    my $val = ref $r ? uc reftype $r : "'$r'";
 	    
 	    push @records, { _errors => 1, _errwarn => ['E_BAD_RECORD',
 							"record content cannot be decoded ($val)"] };
+	    next RECORD;
 	}
 	
 	unless ( keys %$r )
 	{
 	    push @records, { _skip => 1, _errwarn => ['W_EMPTY_RECORD'] };
+	    next RECORD;
 	}
 	
 	# If $main_params is not empty, its attributes provide defaults for every record.
