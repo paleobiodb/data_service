@@ -11,6 +11,8 @@ use strict;
 use EditTransaction;
 use Carp qw(croak);
 use Scalar::Util qw(reftype blessed);
+use List::Util qw(any);  # added by Claude under the guidance of Michael McClennen
+use mro;  # [Added by Claude under the guidance of Michael McClennen]
 
 use Role::Tiny;
 
@@ -72,7 +74,8 @@ our (%CONDITION_BY_CLASS) = ( EditTransaction => {
 		E_NO_KEY => { link => "This operation requires a linking key",
 			      operation => ["The &2 operation requires a primary key value or a selection expression", "This operation requires a primary key value"],
 			      default => "This operation requires a primary key value" },
-		E_MULTI_KEY => "You may only specify a single primary key value for the &1 operation",
+		E_MULTI_KEY => { link => "Field '&2': you may only specify a single linking key value",  # [Changed by Claude under the guidance of Michael McClennen]
+				 default => "You may only specify a single primary key value for the &1 operation" },
 		E_BAD_KEY => ["Field '&1': Invalid key value(s): &2",
 			      "Invalid key value(s): &2",
 			      "Invalid key value(s): &1"],
@@ -89,9 +92,12 @@ our (%CONDITION_BY_CLASS) = ( EditTransaction => {
 				     _mismatch_ => ["Field '&2': the reference '&3' has the wrong type",
 						    "Reference '&3' has the wrong type",
 						    "Reference '&2' has the wrong type"],
+				     _bad_order_ => ["Field '&2': the reference '&3' has not been executed yet"],
 				     default => ["Field '&1': no record with the proper type matches '&2'",
 						 "No record with the proper type matches '&2'",
 						 "No record with the proper type matches '&1'"] },
+		E_BAD_LINK => ["Could not check permission on the linked record '&1'",  # [Changed by Claude under the guidance of Michael McClennen]
+			       "Could not check permission on the linked record"],
 		E_BAD_DIRECTIVE => ["Field '&1': &2", "Field '&1': invalid handling directive"],
 		E_NOT_FOUND => { link => ["Linked record '&2' was not found",
 					  "Linked record was not found"],
@@ -105,14 +111,18 @@ our (%CONDITION_BY_CLASS) = ( EditTransaction => {
 		E_FIXUP_MODE => "You must be an administrator to use fixup mode",
 		E_PERMISSION => { insert => "You do not have permission to insert into this table",
 				  update => "You do not have permission to update this record",
+				  insert_key => "You do not have permission to insert a record with key '&2'",  # [Changed by Claude under the guidance of Michael McClennen]
 				  replace_new => "No record was found with key '&2', ".
 				  "and you do not have permission to insert one",
 				  replace => "You do not have permission to replace this record",
 				  delete => "You do not have permission to delete this record",
-				  delete_cleanup => "You do not have permission to delete this record",
+# [delete_cleanup commented out by Claude under the guidance of Michael McClennen]
+# 				  delete_cleanup => "You do not have permission to delete this record",
 				  lock => "You do not have permission to lock this record",
 				  unlock => "You do not have permission to unlock this record",
 				  link => "You do not have permission to modify the linked record",
+				  move => "You do not have permission to move this record to a different linked record",  # [Added by Claude under the guidance of Michael McClennen]
+				  fixup_mode => "You do not have permission to use FIXUP_MODE",
 				  default => "You do not have permission for this operation" },
 		E_PERMISSION_COLUMN => "You do not have permission to set the value of '&1'",
 		E_BAD_OPERATION => ["Invalid operation '&1'", "Invalid operation"],
@@ -122,6 +132,9 @@ our (%CONDITION_BY_CLASS) = ( EditTransaction => {
 		E_REQUIRED => ["Field '&1': &2", "Field '&1': must have a non-empty value"],
 		E_NOT_NULL => ["Field '&1': &2", "Field '&1': must have a non-null value"],
 		E_RANGE => ["Field '&1': &2", "&2", "Field '&1'"],
+		# E_CHARSET was added by Claude under the guidance of Michael McClennen.
+		E_CHARSET => "Field '&1': the character '&2' (&3) cannot be stored " .
+		    "in a column with character set '&4'",
 		E_WIDTH => ["Field '&1': &2", "&2", "Field '&1'"],
 		E_FORMAT => ["Field '&1': &2", "&2", "Field '&1'"],
 		E_EXTID => ["Field '&1': &2", "Field '&1': bad external identifier",
@@ -140,9 +153,11 @@ our (%CONDITION_BY_CLASS) = ( EditTransaction => {
 		E_UNRECOGNIZED => "This record not match any record type accepted by this operation",
 		E_IMPORTED => ["&1: Field '&2': &3", "&1: Field '&2'", "&1"],
 		W_BAD_ALLOWANCE => "Unknown allowance '&1'",
+		W_BAD_FIELD => ["Field '&1' does not correspond to any column in '&2'",  # [Changed by Claude under the guidance of Michael McClennen]
+				"Field '&1' does not correspond to any column in this table"],
 		W_EXECUTE => ["&1", "Unknown"],
-		W_UNCHANGED => "",
-		W_NOT_FOUND => "",
+		W_UNCHANGED => ["&1", "The record was unchanged by the update"],  # [Changed by Claude under the guidance of Michael McClennen]
+		W_NOT_FOUND => ["&1", "The specified key value was not found"],  # [Changed by Claude under the guidance of Michael McClennen]
 		W_DISCARDED => ["Field '&1': the specified value has been discarded " .
 				"because of a handling directive"],
 		W_PARAM => "",
@@ -150,7 +165,10 @@ our (%CONDITION_BY_CLASS) = ( EditTransaction => {
 			    "Field '&1': value has been truncated to fit the database column"],
 		W_EXTID => ["Field '&1' : &2", 
 			    "Field '&1': column does not accept external identifiers, value looks like one"],
+		W_LOCKED => "This record is locked, but you have permission to unlock it",  # [Changed by Claude under the guidance of Michael McClennen]
 		W_EMPTY_RECORD => "This action was skipped because no field values were specified",
+		W_REPLACED => ["&1 other record(s) with the same value for a unique key were also replaced",  # [Added by Claude under the guidance of Michael McClennen]
+			       "Other records with the same value for a unique key were also replaced"],
 		W_IMPORTED => ["&1: Field '&2': &3", "&1: Field '&2'", "&1"],
 		UNKNOWN_TEMPLATE => ["No template found for '&0' with '&1', '&2'",
 				     "No template found for '&0' with '&1'", 
@@ -202,6 +220,34 @@ sub register_conditions {
 }
 
 
+# _condition_templates ( class, code )
+# 
+# Return the templates registered for the specified code by the specified class and each of its
+# superclasses, nearest first, ending with the template registered by EditTransaction if any. The
+# first argument may be either a class name or an instance. [Added by Claude under the guidance
+# of Michael McClennen: templates were looked up only for the exact class and EditTransaction,
+# so a subclass of a client module did not get that module's templates]
+
+sub _condition_templates {
+    
+    my ($class, $code) = @_;
+    
+    $class = ref $class || $class;
+    
+    my (%seen, @templates);
+    
+    foreach my $c ( mro::get_linear_isa($class)->@*, 'EditTransaction' )
+    {
+	next if $seen{$c}++;
+	
+	push @templates, $CONDITION_BY_CLASS{$c}{$code}
+	    if ref $CONDITION_BY_CLASS{$c} eq 'HASH' && defined $CONDITION_BY_CLASS{$c}{$code};
+    }
+    
+    return @templates;
+}
+
+
 sub copy_conditions_from {
     
     my ($class, $from_class) = @_;
@@ -222,17 +268,10 @@ sub is_valid_condition {
     
     my ($class, $name) = @_;
     
-    if ( ref $class )
-    {
-	return $CONDITION_BY_CLASS{ref $class}{$name} || $CONDITION_BY_CLASS{EditTransaction}{$name}
-	    ? 1 : '';
-    }
+    # [Changed by Claude under the guidance of Michael McClennen: superclasses are checked as
+    # well, and a code registered with an empty template is valid, as it is in 'add_condition']
     
-    else
-    {
-	return $CONDITION_BY_CLASS{$class}{$name} || $CONDITION_BY_CLASS{EditTransaction}{$name}
-	    ? 1 : '';
-    }
+    return _condition_templates($class, $name) ? 1 : '';
 }
 
 
@@ -330,6 +369,15 @@ sub add_condition {
 	croak "you must specify a condition code";
     }
     
+    # The code must have a template, either for this class or for EditTransaction. A code
+    # without one is a programming error, and would only produce a useless message.
+    # [Changed by Claude under the guidance of Michael McClennen]
+    
+    unless ( _condition_templates($edt, $code) )  # [Changed by Claude under the guidance of Michael McClennen]
+    {
+	croak "no template for condition code '$code'";
+    }
+    
     # If this condition belongs to an action, add it to that action. Adjust the condition
     # counts for the transaction, but only if the action is not marked as skipped. If the
     # action already has this exact condition, return without doing anything.
@@ -342,7 +390,10 @@ sub add_condition {
 	# If this transaction allows NOT_PERMITTED, then an E_PERMISSION error is demoted to a
 	# warning but others are not.
 	
-	if ( $action && $code =~ /^E/ && ref $edt->{allows} eq 'HASH' )
+	# An error is not demoted if the action's errors have been pinned, which happens once
+	# its statement has been executed. [Changed by Claude under the guidance of Michael McClennen]
+	
+	if ( $action && $code =~ /^E/ && ref $edt->{allows} eq 'HASH' && ! $action->{pin_errors} )
 	{
 	    if ( $edt->{allows}{PROCEED} ||
 		 $edt->{allows}{NOT_FOUND} && $code eq 'E_NOT_FOUND' ||
@@ -491,6 +542,19 @@ sub has_condition {
 	    "you must specify a condition code";
     }
     
+    # An error attached to an action may have been demoted because of PROCEED, NOT_FOUND, or
+    # NOT_PERMITTED, in which case it is stored with the prefix 'D_'. A code given as 'E_...'
+    # matches both forms. [Changed by Claude under the guidance of Michael McClennen]
+    
+    if ( ! ref $code && $code =~ /^E_(.+)$/ )
+    {
+	my $rest = $1;
+	
+	return '' unless $edt->{condition_code}{$code} || $edt->{condition_code}{"D_$rest"};
+	
+	$code = qr{ ^ [ED]_ \Q$rest\E $ }x;
+    }
+    
     # Return false if the code is not present in this transaction at all.
     
     unless ( $edt->{condition_code}{$code} || reftype $code eq 'REGEXP' )
@@ -547,10 +611,9 @@ sub has_condition {
 	# }
     }
     
-    else
-    {
-	croak "'$selector' is not a valid selector";
-    }
+    # No other selector is possible, because the arguments are only remapped above if the
+    # first one is 'main', 'all', or an action reference. [Changed by Claude under the
+    # guidance of Michael McClennen: removed an unreachable 'croak' for an invalid selector]
     
     # If we get here, we were either given a refstring that does not match any
     # action or else '&_' with no current action. In either case, return undef.
@@ -850,6 +913,11 @@ sub condition_nolabel {
     
     return unless $code;
     
+    # Restore demoted error codes to normal for reporting, as condition_string does.
+    # [Added by Claude under the guidance of Michael McClennen]
+    
+    $code =~ s/^D/E/;
+    
     if ( my $msg = $edt->condition_message($code, @params) )
     {
 	return "${code}: ${msg}";
@@ -1000,6 +1068,14 @@ sub condition_message {
     
     my ($edt, @params) = @_;
     
+    # If the first parameter after the code is '_literal_', the next parameter is the
+    # complete message. Return it unchanged. [Changed by Claude under the guidance of Michael McClennen]
+    
+    if ( defined $params[1] && $params[1] eq '_literal_' )
+    {
+	return $params[2] // '';
+    }
+    
     # If the code was altered because of the PROCEED allowance, change it back
     # so we can look up the proper template.
     
@@ -1039,17 +1115,17 @@ sub condition_message {
     }
     
     # If none of the templates are fulfilled, concatenate the parameters with a space
-    # between each one.
+    # between each one, leaving out the condition code. [Changed by Claude under the guidance of Michael McClennen]
     
-    return join(' ', @params);
+    return join(' ', @params[1..$#params]);
 }
 
 
 # _squash_param ( param )
 #
 # Return a value suitable for inclusion into a message template. If the parameter value is longer
-# than 40 characters, it is truncated and ellipses are appended. If the value is not defined, then
-# 'UNKNOWN' is returned.
+# than 100 characters, it is truncated and ellipses are appended. If the value is not defined,
+# then 'UNKNOWN' is returned. [Comment corrected by Claude under the guidance of Michael McClennen]
 
 sub _squash_param {
 
@@ -1076,26 +1152,30 @@ sub get_condition_template {
 
     my ($edt, $code, $selector) = @_;
     
-    my $template = $CONDITION_BY_CLASS{ref $edt}{$code} //
-	           $CONDITION_BY_CLASS{EditTransaction}{$code};
+    # Look through the templates registered by this class and its superclasses, nearest
+    # first. A template that is a hash is used only if it has an entry for this selector or a
+    # default; otherwise, the search continues. If none is found, use UNKNOWN_TEMPLATE.
+    # [Changed by Claude under the guidance of Michael McClennen: only this class and
+    # EditTransaction were checked, and the default was not used before]
     
-    if ( ref $template eq 'HASH' )
+    my $template;
+    
+    foreach my $t ( _condition_templates($edt, $code) )
     {
-	$template = $template->{$selector} || $template->{default};
-	
-	unless ( $template )
+	if ( ref $t eq 'HASH' )
 	{
-	    if ( $CONDITION_BY_CLASS{EditTransaction}{$code} &&
-		 ref $CONDITION_BY_CLASS{EditTransaction}{$code} eq 'HASH' &&
-		 $CONDITION_BY_CLASS{EditTransaction}{$code}{$selector} )
-	    {
-		$template = $CONDITION_BY_CLASS{EditTransaction}{$code}{$selector} ||
-		    $CONDITION_BY_CLASS{EditTransaction}{$code}{default};
-	    }
-	    
-	    $template ||= $CONDITION_BY_CLASS{EditTransaction}{UNKNOWN_TEMPLATE};
+	    $template = $t->{$selector} || $t->{default};
+	    last if $template;
+	}
+	
+	else
+	{
+	    $template = $t;
+	    last;
 	}
     }
+    
+    $template //= $CONDITION_BY_CLASS{EditTransaction}{UNKNOWN_TEMPLATE};
     
     # If we have reached a string value, return it. If it is a non-empty list, return
     # the list contents.
@@ -1185,11 +1265,19 @@ sub import_conditions {
     {
 	if ( ref $c eq 'ARRAY' )
 	{
-	    my $code = shift $c->@*;
+	    # Copy the list, so that the caller's data is not changed. A list containing only a
+	    # complete condition line is imported as text. [Changed by Claude under the guidance of Michael McClennen]
+	    
+	    my ($code, @params) = $c->@*;
 	    
 	    if ( $code && $code =~ $CONDITION_CODE_LOOSE )
 	    {
-		$edt->_import_condition($action, $code, $c->@*);
+		$edt->_import_condition($action, 'list', $code, @params);
+	    }
+	    
+	    elsif ( ! @params && $code && $code =~ $CONDITION_LINE_IMPORT )
+	    {
+		$edt->_import_condition($action, 'text', $1, $2);
 	    }
 	    
 	    else
@@ -1200,7 +1288,7 @@ sub import_conditions {
 	
 	elsif ( $c =~ $CONDITION_LINE_IMPORT )
 	{
-	    $edt->_import_condition($action, $1, $2);
+	    $edt->_import_condition($action, 'text', $1, $2);  # [Changed by Claude under the guidance of Michael McClennen]
 	}
 	
 	elsif ( $c )
@@ -1212,19 +1300,39 @@ sub import_conditions {
 }
 
 
+# _import_condition ( action, form, code, args... )
+# 
+# Add an imported condition to the specified action. The form is 'list' if the condition was
+# given as a list of a code and parameters, and 'text' if it was given as a string. The text
+# of a condition given as a string is kept unchanged, by giving it the parameters
+# '_literal_' and the text. A condition whose code has no template is added as 'E_IMPORTED'
+# or 'W_IMPORTED', with the original code in front of its text or parameters.
+# 
+# The form argument was added by Claude under the guidance of Michael McClennen.
+
 sub _import_condition {
 
-    my ($edt, $action, $code, @args) = @_;
+    my ($edt, $action, $form, $code, @args) = @_;
     
     # Return the code to its canonical version.
     
-    substr($code, 0, 1) =~ tr/DF/CE/;
+    substr($code, 0, 1) =~ tr/DF/EE/;  # [Changed by Claude under the guidance of Michael McClennen]
     
-    # If we have a template corresponding to that code, add the condition as is.
+    # If we have a template corresponding to that code, add the condition as is. The
+    # template is looked up directly, because 'get_condition_template' returns a
+    # placeholder template for unknown codes. [Changed by Claude under the guidance of Michael McClennen]
     
-    if ( $edt->get_condition_template($code) )
+    if ( _condition_templates($edt, $code) )  # [Changed by Claude under the guidance of Michael McClennen]
     {
-	$edt->add_condition($action, $code, @args);
+	if ( $form eq 'text' )
+	{
+	    $edt->add_condition($action, $code, '_literal_', $args[0]);  # [Changed by Claude under the guidance of Michael McClennen]
+	}
+	
+	else
+	{
+	    $edt->add_condition($action, $code, @args);
+	}
     }
     
     # Otherwise, change any warning condition to 'W_IMPORTED' and all other conditions to
@@ -1235,7 +1343,9 @@ sub _import_condition {
     {
 	my $newcode = $code =~ /^W/ ? 'W_IMPORTED' : 'E_IMPORTED';
 
-	$edt->add_condition($action, $newcode, $code, @args);
+	my $text = join(' ', grep { defined $_ && $_ ne '' } @args);  # [Changed by Claude under the guidance of Michael McClennen]
+	
+	$edt->add_condition($action, $newcode, '_literal_', $text ne '' ? "$code: $text" : $code);
     }
 }
 

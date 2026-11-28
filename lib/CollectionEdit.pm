@@ -20,11 +20,11 @@ use Carp qw(carp croak);
 use List::Util qw(any);
 
 use ExternalIdent qw(generate_identifier);
-use TableDefs qw(%TABLE set_table_property set_column_property);
+use TableDefs qw(%TABLE);
 use CoreTableDefs;
 use IntervalBase qw(int_defined int_bounds);
 use OccurrenceBase qw(parseIdentifiedName matchExactName matchIdentifiedName findParentTaxon
-		      computeTaxonMatch hashIdentification);
+		      computeTaxonMatch hashIdentification defaultSpeciesName);
 use MatrixBase qw(updateCollectionMatrix updateOccurrenceMatrix
 		  deleteFromCollectionMatrix deleteFromOccurrenceMatrix
 		  deleteReidsFromOccurrenceMatrix deleteCollsFromOccurrenceMatrix
@@ -37,13 +37,29 @@ with 'EditTransaction::Mod::PaleoBioDB';
 
 use namespace::clean;
 
+
+# The tables written by this module, including those written through MatrixBase and by
+# the data service operations that use it. The pe2 tests switch every one of them to the
+# test database with PBDBTester::select_module_tables, so a table written by new code
+# must be added here. [Added by Claude under the guidance of Michael McClennen]
+
+our (@MODULE_WRITES) = qw(COLLECTION_DATA COLLECTION_MATRIX COLLECTION_REFS
+			  OCCURRENCE_DATA OCCURRENCE_MATRIX REID_DATA SPECIMEN_MATRIX
+			  AUTHORITY_DATA);
+
 our (@CARP_NOT) = qw(EditTransaction);
 
 my ($DIGITS_RE) = qr/^\d+$/;
 my ($NUMBER_RE) = qr/^\d+[.]\d*$|^[.]\d+$|^\d+$/;
-my (%OCC_RESO, %OCC_RESO_RE);
+# [Commented out by Claude under the guidance of Michael McClennen: these were used only
+# by initialize_occ_resos, which is commented out below.]
+
+# my (%OCC_RESO, %OCC_RESO_RE);
 
 {
+    # [Changed by Claude under the guidance of Michael McClennen: corrected the spelling of
+    # 'specimens' in E_CANNOT_DELETE.]
+    
     CollectionEdit->register_conditions(
        C_DUPLICATE => "Possible duplicate of: &1",
        C_DUPLICATE_OCC => "Occurrence is a duplicate of &1",
@@ -52,7 +68,7 @@ my (%OCC_RESO, %OCC_RESO_RE);
        E_MULTI_COLLECTIONS => "this action spans more than one collection",
        E_AMBIGUOUS => "Field 'identified_name' matches more than one taxon in the database",
        E_CANNOT_DELETE => { collection => "Cannot delete a collection that has associated specimens",
-			    occurrence => "Cannot delete an occurrence that has associated speciments" },
+			    occurrence => "Cannot delete an occurrence that has associated specimens" },
        E_CANNOT_MOVE => { occurrence => "The value of 'collection_id' must match what is " .
 			  "already stored in the record",
 			  reid => "The value of 'occurrence_id' must match what is " .
@@ -69,34 +85,8 @@ my (%OCC_RESO, %OCC_RESO_RE);
     CollectionEdit->ignore_field('OCCURRENCE_DATA', 'validation');
     CollectionEdit->ignore_field('REID_DATA', 'validation');
     
-    set_table_property('COLLECTION_DATA', CAN_POST => 'AUTHORIZED');
-    set_table_property('COLLECTION_DATA', CAN_MODIFY => 'AUTHORIZED');
-    set_table_property('COLLECTION_DATA', CAN_DELETE => 'OWNER');
-    set_table_property('COLLECTION_DATA', LOG_CHANGES => 1);
-    set_table_property('COLLECTION_DATA', REQUIRED_COLS =>
-		       ['access_level', 'release_date', 'collection_name', 'collection_type',
-			'reference_no', 'country', 'latdeg', 'lngdeg', 'latlng_basis',
-			'lithology1', 'environment', 'assembl_comps']);
-    set_column_property('COLLECTION_DATA', 'collection_no', EXTID_TYPE => 'COL');
-    set_column_property('COLLECTION_DATA', 'reference_no', EXTID_TYPE => 'REF');
-    
-    set_table_property('COLLECTION_REFS', LOG_CHANGES => 1 );
-    set_table_property('COLLECTION_UNITS', LOG_CHANGES => 1 );
-    
-    set_table_property('OCCURRENCE_DATA', REQUIRED_COLS => ['reference_no']);
-    
-    set_column_property('OCCURRENCE_DATA', 'occurrence_no', EXTID_TYPE => 'OCC');
-    set_column_property('OCCURRENCE_DATA', 'collection_no', EXTID_TYPE => 'COL');
-    set_column_property('OCCURRENCE_DATA', 'reference_no', EXTID_TYPE => 'REF');
-    set_column_property('OCCURRENCE_DATA', 'taxon_no', EXTID_TYPE => 'TID');
-    
-    set_table_property('REID_DATA', REQUIRED_COLS => ['reference_no']);
-    
-    set_column_property('REID_DATA', 'reid_no', EXTID_TYPE => 'REI');
-    set_column_property('REID_DATA', 'occurrence_no', EXTID_TYPE => 'OCC');
-    set_column_property('REID_DATA', 'collection_no', EXTID_TYPE => 'COL');
-    set_column_property('REID_DATA', 'reference_no', EXTID_TYPE => 'REF');
-    set_column_property('REID_DATA', 'taxon_no', EXTID_TYPE => 'TID');
+    # [Changed by Claude under the guidance of Michael McClennen: the table definitions that
+    # were here have been moved to CoreTableDefs.pm.]
 }
 
 
@@ -250,7 +240,10 @@ sub finalize_transaction {
     
     if ( @update_occ_counts )
     {
-	updateOccurrencecounts($dbh, \@update_occ_counts, $debug_out);
+	# [Changed by Claude under the guidance of Michael McClennen: corrected the name of
+	# this function, which was misspelled.]
+	
+	updateOccurrenceCounts($dbh, \@update_occ_counts, $debug_out);
     }
     
     my $set_type_locality = $edt->get_attr('set_type_locality');
@@ -356,6 +349,28 @@ sub validate_coll_action {
     my $access_level = $action->record_value('access_level');
     my $release_date = $action->record_value('release_date');
     
+    # [Added by Claude under the guidance of Michael McClennen: the release date is computed
+    # from the creation date of the record. For an update, that is the stored value of
+    # 'created'. For an insert, the column 'created' has no value yet when the release date
+    # is computed, so the current time is used instead. For a replace, the stored value is
+    # used if there is one. The column name 'created' was used in all cases, which stored
+    # '0000-00-00 00:00:00' as the release date of every new collection.]
+    
+    my $release_base = 'created';
+    
+    if ( $operation eq 'insert' )
+    {
+	$release_base = 'NOW()';
+    }
+    
+    elsif ( $operation eq 'replace' )
+    {
+	my ($created) = $dbh->selectrow_array("
+		SELECT created FROM $TABLE{COLLECTION_DATA} WHERE $keyexpr");
+	
+	$release_base = $created ? $dbh->quote($created) : 'NOW()';
+    }
+    
     if ( $operation eq 'update' && $action->field_specified('release_date') &&
 	 ! $action->field_specified('access_level') )
     {
@@ -378,7 +393,7 @@ sub validate_coll_action {
 
 	    else
 	    {
-		$action->set_record_value('release_date', 'created');
+		$action->set_record_value('release_date', $release_base);
 		$action->handle_column('release_date', 'unquoted');
 	    }
 	}
@@ -394,25 +409,29 @@ sub validate_coll_action {
     {
 	if ( defined $release_date && $release_date eq 'immediate' )
 	{
-	    $action->set_record_value('release_date', 'created');
+	    $action->set_record_value('release_date', $release_base);
 	    $action->handle_column('release_date', 'unquoted');
 	}
 	
-	elsif ( defined $release_date && $release_date =~ /^(\d)\s*(month|year)s?$/ )
+	# [Changed by Claude under the guidance of Michael McClennen: the number may have more
+	# than one digit, so that for example '18 months' is accepted. The maximum of 3 years
+	# applies to a number of months as well.]
+	
+	elsif ( defined $release_date && $release_date =~ /^(\d+)\s*(month|year)s?$/ )
 	{
-	    $action->set_record_value('release_date', "created + INTERVAL $1 $2");
+	    $action->set_record_value('release_date', "$release_base + INTERVAL $1 $2");
 	    $action->handle_column('release_date', 'unquoted');
 	    
 	    $edt->add_condition('E_BAD_VALUE', 'release_date', "a maximum of 3 years is allowed")
-		if $2 eq 'year' && $1 > 3;
+		if $2 eq 'year' && $1 > 3 || $2 eq 'month' && $1 > 36;
 	}
 	
 	elsif ( defined $release_date && $release_date ne '' )
 	{
 	    $edt->add_condition('E_BAD_VALUE', 'release_date', 
-				"value must be of the form 'n months' or 'n years' where <n> is a digit");
+				"value must be of the form 'n months' or 'n years' where <n> is a number");
 	    $action->handle_column('release_date', 'unquoted');
-	    $action->set_record_value('release_date', 'created');
+	    $action->set_record_value('release_date', $release_base);
 	}
 	
 	elsif ( $operation eq 'insert' || $operation eq 'replace' )
@@ -824,9 +843,13 @@ sub validate_coll_action {
 				"unknown interval '$min_interval'");
 	}
 	
-	# If the value is the empty string, set it to null.
-	
-	elsif ( defined $min_interval && $min_interval eq '' )
+	# If the value is the empty string or null, set it to null.
+
+	# [Changed by Claude under the guidance of Michael McClennen: a null value clears the
+	# interval as well. Only the empty string did, so a body that cleared 'min_interval'
+	# with null, as the Collections application does, left the old interval.]
+
+	else
 	{
 	    $action->set_record_value('min_interval_no', undef);
 	}
@@ -870,36 +893,74 @@ sub validate_coll_action {
 		SELECT direct_ma, max_ma, min_ma
 		FROM $TABLE{COLLECTION_DATA} WHERE $keyexpr");
 	    
-	    $direct_ma = $old_direct_ma unless $action->field_specified($direct_ma);
-	    $max_ma = $old_max_ma unless $action->field_specified($max_ma);
-	    $min_ma = $old_min_ma unless $action->field_specified($min_ma);
+	    # [Changed by Claude under the guidance of Michael McClennen: field_specified was
+	    # called with the values instead of the field names, so the stored values were
+	    # always used.]
+	    
+	    $direct_ma = $old_direct_ma unless $action->field_specified('direct_ma');
+	    $max_ma = $old_max_ma unless $action->field_specified('max_ma');
+	    $min_ma = $old_min_ma unless $action->field_specified('min_ma');
 	}
 	
-	unless ( $direct_ma && $direct_ma ne '' )
+	# [Changed by Claude under the guidance of Michael McClennen: the error, unit, and
+	# method columns of an age that is not given are given the directive 'ignore', so
+	# that they are left out and a W_DISCARDED warning is added for any value given.
+	# They were passed to ignore_field, which applies only to fields that are not
+	# columns, so their values were stored. An age that an update clears has its
+	# error, unit, and method cleared as well, by clear_age_fields.]
+	
+	if ( $operation eq 'update' && $action->field_specified('direct_ma') &&
+	     ! ( defined $direct_ma && $direct_ma ne '' ) )
 	{
-	    $action->ignore_field('direct_ma_error');
-	    $action->ignore_field('direct_ma_unit');
-	    $action->ignore_field('direct_ma_method');
+	    $edt->clear_age_fields($action, 'direct');
 	    $direct_ma_error = undef;
 	    $direct_ma_unit = undef;
 	    $direct_ma_method = undef;
 	}
 	
-	unless ( $max_ma && $max_ma ne '' )
+	elsif ( ! ( $direct_ma && $direct_ma ne '' ) )
 	{
-	    $action->ignore_field('max_ma_error');
-	    $action->ignore_field('max_ma_unit');
-	    $action->ignore_field('max_ma_method');
+	    $action->handle_column('direct_ma_error', 'ignore');
+	    $action->handle_column('direct_ma_unit', 'ignore');
+	    $action->handle_column('direct_ma_method', 'ignore');
+	    $direct_ma_error = undef;
+	    $direct_ma_unit = undef;
+	    $direct_ma_method = undef;
+	}
+	
+	if ( $operation eq 'update' && $action->field_specified('max_ma') &&
+	     ! ( defined $max_ma && $max_ma ne '' ) )
+	{
+	    $edt->clear_age_fields($action, 'max');
 	    $max_ma_error = undef;
 	    $max_ma_unit = undef;
 	    $max_ma_method = undef;
 	}
 	
-	unless ( $min_ma && $min_ma ne '' )
+	elsif ( ! ( $max_ma && $max_ma ne '' ) )
 	{
-	    $action->ignore_field('min_ma_error');
-	    $action->ignore_field('min_ma_unit');
-	    $action->ignore_field('min_ma_method');
+	    $action->handle_column('max_ma_error', 'ignore');
+	    $action->handle_column('max_ma_unit', 'ignore');
+	    $action->handle_column('max_ma_method', 'ignore');
+	    $max_ma_error = undef;
+	    $max_ma_unit = undef;
+	    $max_ma_method = undef;
+	}
+	
+	if ( $operation eq 'update' && $action->field_specified('min_ma') &&
+	     ! ( defined $min_ma && $min_ma ne '' ) )
+	{
+	    $edt->clear_age_fields($action, 'min');
+	    $min_ma_error = undef;
+	    $min_ma_unit = undef;
+	    $min_ma_method = undef;
+	}
+	
+	elsif ( ! ( $min_ma && $min_ma ne '' ) )
+	{
+	    $action->handle_column('min_ma_error', 'ignore');
+	    $action->handle_column('min_ma_unit', 'ignore');
+	    $action->handle_column('min_ma_method', 'ignore');
 	    $min_ma_error = undef;
 	    $min_ma_unit = undef;
 	    $min_ma_method = undef;
@@ -916,8 +977,11 @@ sub validate_coll_action {
 	
 	if ( defined $direct_ma_error && $direct_ma_error ne '' )
 	{
+	    # [Changed by Claude under the guidance of Michael McClennen: this checked
+	    # $direct_ma instead of $direct_ma_error.]
+	    
 	    $edt->add_condition('E_FORMAT', 'direct_ma_error', "must be a decimal number")
-		unless $direct_ma =~ $NUMBER_RE;
+		unless $direct_ma_error =~ $NUMBER_RE;
 	    
 	    $edt->add_condition('E_WIDTH', 'direct_ma_error', "maximum is 8 characters")
 		unless length($direct_ma_error) <= 8;
@@ -934,8 +998,11 @@ sub validate_coll_action {
 	
 	if ( defined $max_ma_error && $max_ma_error ne '' )
 	{
+	    # [Changed by Claude under the guidance of Michael McClennen: this checked
+	    # $max_ma instead of $max_ma_error.]
+	    
 	    $edt->add_condition('E_FORMAT', 'max_ma_error', "must be a decimal number")
-		unless $max_ma =~ $NUMBER_RE;
+		unless $max_ma_error =~ $NUMBER_RE;
 	    
 	    $edt->add_condition('E_WIDTH', 'max_ma_error', "maximum is 8 characters")
 		unless length($max_ma_error) <= 8;
@@ -952,8 +1019,11 @@ sub validate_coll_action {
 	
 	if ( defined $min_ma_error && $min_ma_error ne '' )
 	{
+	    # [Changed by Claude under the guidance of Michael McClennen: this checked
+	    # $min_ma instead of $min_ma_error.]
+	    
 	    $edt->add_condition('E_FORMAT', 'min_ma_error', "must be a decimal number")
-		unless $min_ma =~ $NUMBER_RE;
+		unless $min_ma_error =~ $NUMBER_RE;
 	    
 	    $edt->add_condition('E_WIDTH', 'min_ma_error', "maximum is 8 characters")
 		unless length($min_ma_error) <= 8;
@@ -1002,6 +1072,29 @@ sub validate_coll_action {
 }
 
 
+# clear_age_fields ( action, which )
+#
+# Clear the error, unit, and method of the age specified by $which, which must be
+# 'direct', 'max', or 'min'. This is called when an update clears that age. A non-empty
+# value given for one of these fields is discarded, with a W_DISCARDED warning. [Added by
+# Claude under the guidance of Michael McClennen]
+
+sub clear_age_fields {
+    
+    my ($edt, $action, $which) = @_;
+    
+    foreach my $field ( "${which}_ma_error", "${which}_ma_unit", "${which}_ma_method" )
+    {
+	my $value = $action->record_value($field);
+	
+	$edt->add_condition('W_DISCARDED', $field)
+	    if defined $value && $value ne '';
+	
+	$action->set_record_value($field, undef);
+    }
+}
+
+
 sub after_coll_action {
     
     my ($edt, $action, $operation, $table_specifier, $new_keyval) = @_;
@@ -1029,29 +1122,29 @@ sub after_coll_action {
 	@keyvals = $action->keyvals;
 	$edt->set_attr_key('delete_colls', $_, 1) foreach @keyvals;
 	
-	$sql = "DELETE FROM $TABLE{OCCURRENCE_DATA} WHERE $keyexpr";
+	# [Changed by Claude under the guidance of Michael McClennen: the occurrences,
+	# reidentifications, and secondary references of the deleted collection(s) are read
+	# before they are deleted, and each deletion is logged along with a statement that
+	# would put them back. These deletions were not logged.]
 	
-	$edt->debug_line("$sql\n") if $edt->debug_mode;
-	
-	$result = $dbh->do($sql);
-	
-	$edt->debug_line("Deleted $result rows.\n") if $edt->debug_mode;
-	
-	$sql = "DELETE FROM $TABLE{REID_DATA} WHERE $keyexpr";
-	
-	$edt->debug_line("$sql\n") if $edt->debug_mode;
-	
-	$result = $dbh->do($sql);
-	
-	$edt->debug_line("Deleted $result rows.\n") if $edt->debug_mode;
-	
-	$sql = "DELETE FROM $TABLE{COLLECTION_REFS} WHERE $keyexpr";
-	
-	$edt->debug_line("$sql\n") if $edt->debug_mode;
-	
-	$result = $dbh->do($sql);
-	
-	$edt->debug_line("Deleted $result rows.\n") if $edt->debug_mode;
+	foreach my $t ( 'OCCURRENCE_DATA', 'REID_DATA', 'COLLECTION_REFS' )
+	{
+	    my $old_rows = $dbh->selectall_arrayref("SELECT * FROM $TABLE{$t} WHERE $keyexpr",
+						    { Slice => { } });
+	    
+	    $sql = "DELETE FROM $TABLE{$t} WHERE $keyexpr";
+	    
+	    $edt->debug_line("$sql\n") if $edt->debug_mode;
+	    
+	    $result = $dbh->do($sql);
+	    
+	    $edt->debug_line("Deleted $result rows.\n") if $edt->debug_mode;
+	    
+	    if ( ref $old_rows eq 'ARRAY' && @$old_rows )
+	    {
+		$edt->log_aux_event('delete', $t, $sql, $keyexpr, $old_rows);
+	    }
+	}
 	
 	return;
     }
@@ -1130,29 +1223,10 @@ sub after_coll_action {
     {
 	my $qcoll = $dbh->quote($coll_id);
 	
-	# For logging purposes, fetch the current list of secondary references.
-	
-	$result = $dbh->selectall_arrayref("SELECT * FROM $TABLE{COLLECTION_REFS}
-			WHERE collection_no = $qcoll", { Slice => { } });
-
-	# For a delete operation, we just delete all of the secondary references.
-
-	if ( $operation eq 'delete' )
-	{
-	    $sql = "DELETE FROM $TABLE{COLLECTION_REFS} WHERE collection_no = $qcoll";
-	    
-	    $edt->debug_line("$sql\n") if $edt->debug_mode;
-	    
-	    $dbh->do($sql);
-	    
-	    if ( $tableinfo->{LOG_CHANGES} )
-	    {
-		$edt->log_aux_event('delete', 'COLLECTION_REFS', $sql,
-				    "collection_no = '$coll_id'", $result);
-	    }
-
-	    next;
-	}
+	# [Removed by Claude under the guidance of Michael McClennen: a branch that deleted the
+	# secondary references for a 'delete' operation, which could never be reached because
+	# deletes return before this loop, and the query that fetched the existing references
+	# for it to log.]
 	
 	# If there are any refs to add, add them now. Make sure to add only those
 	# identifiers that exist in the REFERENCE_DATA table. We use INSERT IGNORE
@@ -1172,8 +1246,11 @@ sub after_coll_action {
 	    
 	    if ( $tableinfo->{LOG_CHANGES} )
 	    {
+		# [Changed by Claude under the guidance of Michael McClennen: the existing rows were
+		# passed as the rows to restore. An insertion has none.]
+		
 		$edt->log_aux_event('insert', 'COLLECTION_REFS', $sql,
-				    "collection_no = '$coll_id'", $result);
+				    "collection_no = '$coll_id'");
 	    }
 	}
 	
@@ -1207,7 +1284,11 @@ sub after_coll_action {
 	    
 	    if ( $delete_list )
 	    {
-		$sql = "DELETE sr FROM $TABLE{COLLECTION_REFS} as sr
+		# [Changed by Claude under the guidance of Michael McClennen: the rows to be deleted
+		# are read first, and the deletion is logged with those rows. All of the existing
+		# rows for the collection were logged instead.]
+		
+		my $join_where = "$TABLE{COLLECTION_REFS} as sr
 			    left join $TABLE{OCCURRENCE_DATA} as o1 using (collection_no, reference_no)
 			    left join $TABLE{OCCURRENCE_DATA} as o2 using (collection_no)
 			    left join $TABLE{SPECIMEN_DATA} as sp on
@@ -1215,14 +1296,19 @@ sub after_coll_action {
 		        WHERE collection_no = $qcoll and sr.reference_no in ($delete_list)
 			      and o1.occurrence_no is null and sp.specimen_no is null";
 		
+		my $old_rows = $dbh->selectall_arrayref("SELECT distinct sr.* FROM $join_where",
+							{ Slice => { } });
+		
+		$sql = "DELETE sr FROM $join_where";
+		
 		$edt->debug_line("$sql\n") if $edt->debug_mode;
 		
 		$dbh->do($sql);
 		
-		if ( $tableinfo->{LOG_CHANGES} )
+		if ( $tableinfo->{LOG_CHANGES} && ref $old_rows eq 'ARRAY' && @$old_rows )
 		{
 		    $edt->log_aux_event('delete', 'COLLECTION_REFS', $sql,
-					"collection_no = '$coll_id'", $result);
+					"collection_no = '$coll_id'", $old_rows);
 		}
 	    }
 	}
@@ -1358,7 +1444,11 @@ sub initialize_occ_action {
 	    
 	    else
 	    {
-		$edt->add_condition('E_REQUIRED', 'collection_no');
+		# [Changed by Claude under the guidance of Michael McClennen: the field is
+		# reported as 'collection_id', which is the name used in records. It was reported
+		# as 'collection_no'.]
+		
+		$edt->add_condition('E_REQUIRED', 'collection_id');
 	    }
 	}
 	
@@ -1455,6 +1545,23 @@ sub initialize_occ_action {
 			$action->set_attr('collection_no', $collection_no);
 			$action->set_record_value('collection_id', $collection_no);
 		    }
+		    
+		    # [Added by Claude under the guidance of Michael McClennen: the collection is
+		    # also used as the linking key of the action, which determines the permission
+		    # to insert this reidentification. The link value was taken from the record
+		    # when the action was created, before this method was called, so an insert
+		    # that specified only 'occurrence_id' failed with E_NO_KEY. The link is always
+		    # set to the collection of the occurrence, which is where the
+		    # reidentification will be stored, even if 'collection_id' specified another.]
+		    
+		    if ( $collection_no )
+		    {
+			my $link_col = $edt->table_info_ref('REID_DATA')->{AUTH_KEY} || 'collection_no';
+			my $auth_col = $edt->table_info_ref('COLLECTION_DATA')->{PRIMARY_KEY} || $link_col;
+			
+			$action->set_linkinfo($auth_col, $link_col, 'collection_id', $collection_no,
+					      $edt->dbh->quote($collection_no));
+		    }
 		}
 		
 		# If the value is an action label, look up the collection_no from that
@@ -1490,27 +1597,9 @@ sub initialize_occ_action {
 	    }
 	}
 	
-	elsif ( $operation eq 'delete' )
-	{
-	    my @keyvals = $action->keyvals;
-	    my %collections;
-	    
-	    foreach my $reid_no ( @keyvals )
-	    {
-		my $collection_no = $occs->{"$occurrence_no"}{collection_no};
-		$collections{$collection_no || 'bad'} = 1;
-	    }
-	    
-	    if ( $collections{bad} )
-	    {
-		$edt->add_condition('E_EXECUTE', "collection_no was not found for delete");
-	    }
-	    
-	    elsif ( %collections > 1 )
-	    {
-		$edt->add_condition('E_MULTI_COLLECTIONS');
-	    }
-	}
+	# [Removed by Claude under the guidance of Michael McClennen: a branch for the 'delete'
+	# operation, which could never be reached because deletes are handled at the top of
+	# this method. It also looked up the collection using the wrong key.]
 	
 	# For any other operation on the REID_DATA table, both collection_no and
 	# occurrence_no are ignored if specified. Use the occurrence_no value from
@@ -1643,6 +1732,12 @@ sub validate_occ_action {
 		      $existing_data->{species_name}, $existing_data->{species_reso},
 		      $existing_data->{subspecies_name}, $existing_data->{subspecies_reso});
 	}
+	
+	# [Added by Claude under the guidance of Michael McClennen: the comment above says
+	# that this case returns, but it did not, so a delete went on through the checks
+	# below.]
+	
+	return;
     }
     
     
@@ -1697,7 +1792,11 @@ sub validate_occ_action {
 	    {
 		if ( $rr eq $reference_no )
 		{
-		    $edt->add_condition('E_BAD_VALUE', 'reference_no',
+		    # [Changed by Claude under the guidance of Michael McClennen: the field is
+		    # reported as 'reference_id', the name used in records and in the other
+		    # conditions for this field.]
+		    
+		    $edt->add_condition('E_BAD_VALUE', 'reference_id',
 					"A reidentification of this occurrence already uses " .
 					"this reference");
 		}
@@ -1739,7 +1838,9 @@ sub validate_occ_action {
     
     my $identified_name = $action->record_value('identified_name');
     my $taxon_no = $action->record_value('taxon_id');
-    my $collection_no = $action->get_attr('collection_no');
+    
+    # [Removed by Claude under the guidance of Michael McClennen: a second declaration of
+    # $collection_no, with the same value as the one at the top of this method.]
     
     if ( defined $identified_name && $identified_name ne '' )
     {
@@ -1846,8 +1947,11 @@ sub validate_occ_action {
 	
 	else
 	{
-	    $existing_value = $reids->{$occurrence_no}{abund_value};
-	    $existing_unit = $reids->{$occurrence_no}{abund_unit};
+	    # [Changed by Claude under the guidance of Michael McClennen: the existing
+	    # reidentification is looked up by $reid_no. $occurrence_no was used.]
+	    
+	    $existing_value = $reids->{$reid_no}{abund_value};
+	    $existing_unit = $reids->{$reid_no}{abund_unit};
 	}
     }
     
@@ -1869,11 +1973,16 @@ sub validate_occ_action {
 	$action->set_record_value('abund_unit', undef);
     }
     
+    # [Changed by Claude under the guidance of Michael McClennen: the column is given the
+    # directive 'ignore', so that it is left out and a W_DISCARDED warning is added. It
+    # was passed to ignore_field, which applies only to fields that are not columns, so
+    # the unit was stored.]
+    
     elsif ( $abund_unit )
     {
 	unless ( $abund_value || $existing_value )
 	{
-	    $action->ignore_field('abund_unit');
+	    $action->handle_column('abund_unit', 'ignore');
 	}
     }
     
@@ -2012,8 +2121,12 @@ sub validate_identification {
     {
 	no warnings 'uninitialized';
 	
+	# [Changed by Claude under the guidance of Michael McClennen: a missing species
+	# name is checked as 'sp.', because that is how it will be stored. See below.]
+	
 	my $name_check = join('|', $genus_name, $genus_reso, $subgenus_name, $subgenus_reso,
-			      $species_name, $species_reso, $subspecies_name, $subspecies_reso, '#');
+			      $species_name || 'sp.', $species_reso, $subspecies_name,
+			      $subspecies_reso, '#');
 	
 	if ( $edt->get_attr_2key('occ_names', $collection_no, $name_check) )
 	{
@@ -2044,11 +2157,23 @@ sub validate_identification {
     
     my $new_taxon_no = $taxon_no ? "$taxon_no" : '';
     
-    $edt->validate_taxon_no($action, $new_taxon_no, $collection_no,
+    # [Changed by Claude under the guidance of Michael McClennen: validate_taxon_no
+    # returns the taxon that the name was matched to. A name without a species is stored
+    # with the species name 'sp.' if that taxon is a genus or subgenus, or if there is
+    # none, and 'indet.' if it is above the genus level. The species name is set after the
+    # name has been matched, because the validation hash is computed from the name as it
+    # was given.]
+    
+    my $matched_no = $edt->validate_taxon_no($action, $new_taxon_no, $collection_no,
 			    $genus_name || '', $genus_reso,
 			    $subgenus_name || '', $subgenus_reso,
 			    $species_name || '', $species_reso,
 			    $subspecies_name || '', $subspecies_reso);
+    
+    unless ( $species_name )
+    {
+	$action->set_record_value('species_name', defaultSpeciesName($edt->dbh, $matched_no));
+    }
 }
 
 
@@ -2056,7 +2181,9 @@ sub validate_identification {
 #
 # Put the taxon name back together from its individual components without modifiers, and
 # link it up to its corresponding authority record if the name has already been entered
-# into the database.
+# into the database. Return the taxon_no of that record, 0 if there is none, or undef if
+# the name could not be matched. [Changed by Claude under the guidance of Michael
+# McClennen: it returns the taxon_no.]
 
 sub validate_taxon_no {
 
@@ -2069,7 +2196,7 @@ sub validate_taxon_no {
     if ( $genus_reso eq 'informal' )
     {
 	$action->set_record_value('taxon_id', 0);
-	return;
+	return 0;
     }
     
     # Otherwise, if we were provided with both a taxon_no value and a validation hash
@@ -2103,7 +2230,7 @@ sub validate_taxon_no {
 					  $subspecies_name, $subspecies_reso);
 	    }
 	    
-	    return;
+	    return $new_taxon_no;
 	}
     }
     
@@ -2195,6 +2322,8 @@ sub validate_taxon_no {
 				  $species_name, $species_reso,
 				  $subspecies_name, $subspecies_reso);
     }
+    
+    return $new_taxon_no;
 }
 
 
@@ -2449,6 +2578,14 @@ sub after_occ_action {
 	if ( $table_specifier eq 'OCCURRENCE_DATA' )
 	{
 	    $edt->set_attr_key('update_occs', $new_keyval, 1);
+	    
+	    # [Added by Claude under the guidance of Michael McClennen: the occurrence count
+	    # of the collection must be updated in the collection matrix.]
+	    
+	    if ( my $collection_no = $action->get_attr('collection_no') )
+	    {
+		$edt->set_attr_key('update_occ_counts', $collection_no, 1);
+	    }
 	}
 	
 	elsif ( my $occurrence_no = $action->get_attr('occurrence_no') )
@@ -2457,10 +2594,14 @@ sub after_occ_action {
 	    $edt->set_attr_key('recompute_occs', $occurrence_no, 1);
 	}
 	
-	if ( my $reference_no = $action->record_value('reference_no') )
+	# [Changed by Claude under the guidance of Michael McClennen: the reference may also
+	# be given as 'reference_id'. Only 'reference_no' was checked.]
+	
+	if ( my $reference_no = $action->record_value('reference_no') ||
+	     $action->record_value('reference_id') )
 	{
 	    my $collection_no = $action->get_attr('collection_no');
-	    $edt->add_occurrence_ref($collection_no, $reference_no);
+	    $edt->add_occurrence_ref($collection_no, "$reference_no");
 	}
     }
     
@@ -2473,6 +2614,14 @@ sub after_occ_action {
 	if ( $table_specifier eq 'OCCURRENCE_DATA' )
 	{
 	    $edt->set_attr_key('delete_occs', $_, 1) foreach @keyvals;
+	    
+	    # [Added by Claude under the guidance of Michael McClennen: the occurrence count
+	    # of the collection must be updated in the collection matrix.]
+	    
+	    if ( my $collection_no = $action->get_attr('collection_no') )
+	    {
+		$edt->set_attr_key('update_occ_counts', $collection_no, 1);
+	    }
 	}
 	
 	else
@@ -2495,7 +2644,11 @@ sub after_occ_action {
 	    $edt->set_attr_key('update_occs', $occurrence_no, 1);
 	}
 	
-	if ( my $reference_no = $action->record_value('reference_no') )
+	# [Changed by Claude under the guidance of Michael McClennen: the reference may also
+	# be given as 'reference_id'. Only 'reference_no' was checked.]
+	
+	if ( my $reference_no = $action->record_value('reference_no') ||
+	     $action->record_value('reference_id') )
 	{
 	    my $collection_no = $action->get_attr('collection_no');
 	    $edt->add_occurrence_ref($collection_no, "$reference_no");
@@ -2790,43 +2943,47 @@ sub fetch_existing_names {
 # modifiers as the OCCURRENCE_DATA table. If you change one, you must also change the
 # other.
 
-sub initialize_occ_resos {
+# [Commented out by Claude under the guidance of Michael McClennen: this method was never
+# called, and %OCC_RESO and %OCC_RESO_RE, which it filled in, were never used. The
+# modifiers are checked by parseIdentifiedName in OccurrenceBase.pm.]
 
-    my ($class, $dbh) = @_;
-    
-    foreach my $field ( qw(genus subgenus species subspecies) )
-    {
-	# Fetch the column definition from the database.
-	
-	my ($name, $definition) = $dbh->selectrow_array("
-	SHOW COLUMNS FROM $TABLE{OCCURRENCE_DATA} like '${field}_reso'");
-	
-	# Extract the list of allowed modifiers. Skip the empty string, and also '"',
-	# and 'informal'.
-	
-	my @modifier_list = grep { $_ && $_ ne 'informal' && $_ ne '"' } $definition =~ /'(.*?)'/g;
-	
-	$OCC_RESO{$field}{$_} = 1 foreach @modifier_list;
-	
-	my $regex_source = join('|', @modifier_list);
-	$regex_source =~ s/([.?])/[$1]/g;
-
-	if ( $field eq 'subgenus' )
-	{
-	    $OCC_RESO_RE{$field} = qr{^\s*($regex_source)\s+([(].*)};
-	}
-
-	elsif ( $field eq 'subspecies' )
-	{
-	    $regex_source =~ s/(var|forma|morph|mut)/$1\[.\]?/g;
-	    $OCC_RESO_RE{$field} = qr{^\s*($regex_source)\s+(.*)};
-	}
-	
-	else
-	{
-	    $OCC_RESO_RE{$field} = qr{^\s*($regex_source)\s+(.*)};
-	}
-    }
-}
+# sub initialize_occ_resos {
+# 
+#     my ($class, $dbh) = @_;
+# 
+#     foreach my $field ( qw(genus subgenus species subspecies) )
+#     {
+# 	# Fetch the column definition from the database.
+# 
+# 	my ($name, $definition) = $dbh->selectrow_array("
+# 	SHOW COLUMNS FROM $TABLE{OCCURRENCE_DATA} like '${field}_reso'");
+# 
+# 	# Extract the list of allowed modifiers. Skip the empty string, and also '"',
+# 	# and 'informal'.
+# 
+# 	my @modifier_list = grep { $_ && $_ ne 'informal' && $_ ne '"' } $definition =~ /'(.*?)'/g;
+# 
+# 	$OCC_RESO{$field}{$_} = 1 foreach @modifier_list;
+# 
+# 	my $regex_source = join('|', @modifier_list);
+# 	$regex_source =~ s/([.?])/[$1]/g;
+# 
+# 	if ( $field eq 'subgenus' )
+# 	{
+# 	    $OCC_RESO_RE{$field} = qr{^\s*($regex_source)\s+([(].*)};
+# 	}
+# 
+# 	elsif ( $field eq 'subspecies' )
+# 	{
+# 	    $regex_source =~ s/(var|forma|morph|mut)/$1\[.\]?/g;
+# 	    $OCC_RESO_RE{$field} = qr{^\s*($regex_source)\s+(.*)};
+# 	}
+# 
+# 	else
+# 	{
+# 	    $OCC_RESO_RE{$field} = qr{^\s*($regex_source)\s+(.*)};
+# 	}
+#     }
+# }
 
 1;

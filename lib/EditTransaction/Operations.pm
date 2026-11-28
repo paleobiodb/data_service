@@ -26,7 +26,7 @@ no warnings 'uninitialized';
 our (@EXPORT_OK) = qw(%VALID_OPERATION);
 
 our (%VALID_OPERATION) = ( insert => 1, update => 1, insupdate => 1, 
-			   delete => 1, replace => 1, delete_cleanup => 1, 
+			   delete => 1, replace => 1, # delete_cleanup => 1,  [commented out by Claude under the guidance of Michael McClennen]
 			   other => 1, sql => 1 );
 
 
@@ -76,6 +76,12 @@ sub record_operation {
     {
 	$operation = defined $action->keyval ? 'update' : 'insert';
 	$action->operation($operation);
+	
+	# Remember that this action started out as 'insupdate', so that a key value that
+	# does not match any record can be reported as E_BAD_KEY.
+	# [Changed by Claude under the guidance of Michael McClennen]
+	
+	$action->{insupdate} = 1;
     }
     
     # Execute the following code inside an eval block. If an exception is thrown
@@ -140,8 +146,7 @@ sub record_operation {
 	
 	if ( $action->can_proceed )
 	{
-	    $edt->authorize_against_table($action, $operation, $table_specifier, 
-					  $parameters);
+	    $edt->authorize_against_table($action, $operation, $table_specifier);
 	}
 	
 	# If the action can proceed (in other words, if authorization does not
@@ -162,10 +167,18 @@ sub record_operation {
 	    # the criteria for this table.  Any discrepancies will cause error
 	    # and/or warning conditions to be added.
 	    
-	    if ( $operation !~ /^delete/ )
+	    # If validate_action called 'validate_later', the rest of the validation is done
+	    # when the action is executed. [Changed by Claude under the guidance of Michael McClennen]
+	    
+	    if ( $operation !~ /^delete/ && $action->validation_status ne 'PENDING' )
 	    {
 		$edt->validate_against_schema($action, $operation, $table_specifier);
 	    }
+	    
+	    # If the action operates on a locked record, check whether it needs the LOCKED
+	    # allowance. [Added by Claude under the guidance of Michael McClennen]
+	    
+	    $edt->check_unlock($action) if $action->validation_status ne 'PENDING';
 	}
     };
     
@@ -323,14 +336,15 @@ sub insert_update_record {
 # 
 # This action is only valid if the specified table is a subordinate table.
 
-sub delete_cleanup {
+# [delete_cleanup commented out by Claude under the guidance of Michael McClennen]
+# sub delete_cleanup {
     
-    my ($edt, @rest) = @_;
+#     my ($edt, @rest) = @_;
     
-    # my ($table_specifier, $parameters) = $edt->_action_args('delete_cleanup', @rest);
+#     # my ($table_specifier, $parameters) = $edt->_action_args('delete_cleanup', @rest);
     
-    $edt->record_operation('delete_cleanup', @rest);
-}
+#     $edt->record_operation('delete_cleanup', @rest);
+# }
 
 
 # record_action ( method, [table_specifier], parameters )
@@ -368,7 +382,7 @@ sub record_action {
     # limitation in future, but for now the action is authorized if they have 'modify' permission
     # on the corresponding table row.
     
-    if ( $edt->keyval )
+    if ( $action->keyval )  # [Changed by Claude under the guidance of Michael McClennen]
     {
 	eval {
 	    # First check to make sure we have permission to update this record. An error
@@ -380,6 +394,8 @@ sub record_action {
 	    # class-specific checks and substitutions.
 	    
 	    $edt->validate_action($action, $method, $table_specifier);
+	    
+	    $edt->check_unlock($action);  # [Added by Claude under the guidance of Michael McClennen]
 	};
 	
 	if ( $@ )
@@ -410,6 +426,10 @@ sub record_action {
 # subclass methods for authoriation and validation. No authentication will be performed,
 # but the 'validate_action' method will be called and it may check table permissions and
 # do other forms of authentication.
+# 
+# If the action method executes SQL statements, it must not catch and ignore an exception
+# thrown by one of them. See '_check_transaction_intact' in EditTransaction::Execution.
+# [Added by Claude under the guidance of Michael McClennen]
 
 sub table_action {
     
@@ -573,7 +593,7 @@ sub process_record {
 
 	elsif ( $parameters->{_operation} eq 'insert' )
 	{
-	    return $edt->replace_record($table_specifier, $parameters);
+	    return $edt->insert_record($table_specifier, $parameters);  # [Changed by Claude under the guidance of Michael McClennen]
 	}
 
 	elsif ( $parameters->{_operation} eq 'update' )
@@ -593,7 +613,7 @@ sub process_record {
     
     elsif ( $parameters->{_action} )
     {
-	return $edt->other_action($table_specifier, $parameters->{_action}, $parameters);
+	return $edt->record_action($parameters->{_action}, $table_specifier, $parameters);  # [Changed by Claude under the guidance of Michael McClennen]
     }
     
     # Otherwise, fall back to insert_update_record. If the record contains a
@@ -609,30 +629,97 @@ sub process_record {
 }
 
 
+# _is_ddl_statement ( sql )
+# 
+# Return true if the specified SQL statement is one that MariaDB implicitly commits the
+# current transaction for: one starting with ALTER, CREATE, DROP, TRUNCATE, or RENAME. Leading
+# whitespace and comments are skipped. CREATE TEMPORARY TABLE and DROP TEMPORARY TABLE
+# do not commit the transaction, so they are not included.
+# 
+# Added by Claude under the guidance of Michael McClennen.
+
+sub _is_ddl_statement {
+    
+    my ($edt, $sql) = @_;
+    
+    1 while $sql =~ s{ ^ \s* (?: /\* .*? \*/ | -- [^\n]* | \# [^\n]* ) }{}xs;
+    
+    return '' if $sql =~ qr{ ^ \s* (?: CREATE | DROP ) \s+ TEMPORARY \b }xi;
+    
+    return $sql =~ qr{ ^ \s* (?: ALTER | CREATE | DROP | TRUNCATE | RENAME ) \b }xi ? 1 : '';
+}
+
+
+# _substitute_table_names ( sql )
+# 
+# Return a copy of the specified SQL statement in which each table specifier of the form
+# <<NAME>> has been replaced by the corresponding table name from %TABLE, enclosed in
+# backquotes by 'quoted_table_name'. Specifiers that appear inside quoted values or
+# backquoted identifiers are left unchanged. A quote character can be included in a
+# quoted value either by doubling it or by preceding it with a backslash. An unterminated
+# quoted value extends to the end of the statement. If any specifier outside of quotes
+# does not correspond to a known table, or is empty, throw an exception.
+# 
+# Added by Claude under the guidance of Michael McClennen.
+
+sub _substitute_table_names {
+    
+    my ($edt, $sql) = @_;
+    
+    my @bad_tables;
+    
+    $sql =~ s{ ( ' (?: [^'\\] | \\. | '' )* (?: ' | \z )
+	       | " (?: [^"\\] | \\. | "" )* (?: " | \z )
+	       | ` (?: [^`] | `` )* (?: ` | \z ) )
+	     | << (\w*) >> }
+	     { defined $1 ? $1
+		   : $edt->quoted_table_name($2)
+		       // do { push @bad_tables, $2; "<<$2>>" } }xseg;
+    
+    if ( @bad_tables )
+    {
+	my $list = join("', '", @bad_tables);
+	croak "E_BAD_TABLE: invalid table name '$list'";
+    }
+    
+    return $sql;
+}
+
+
 # do_sql ( stmt, options )
 # 
-# Create an action that will execute the specified SQL statement, and do nothing else. The
-# execution is protected by a try block, and an E_EXECUTE condition will be added if it fails. The
-# appropriate cleanup methods will be called in this case. If an options hash is provided with the
-# key 'result' and a scalar reference, the result code returned by the statement execution will be
-# written to that reference. If the value is a code reference, it will be called with the result
-# as an argument.
+# Create an action that will execute the specified SQL statement, and do nothing else. Table
+# specifiers of the form <<NAME>> are replaced by the corresponding table names, except
+# inside quoted values. The action requires no permission, and the methods 'before_action',
+# 'after_action', and 'cleanup_action' are not called for it. The statement is logged
+# whenever a log file is set. If it fails, an E_EXECUTE condition is added.
+# 
+# A statement that MariaDB would implicitly commit the transaction for, one starting with
+# ALTER, CREATE, DROP, TRUNCATE, or RENAME, is held until the transaction has been committed
+# successfully, and is then executed. If the transaction fails or is rolled back, it is never
+# executed. If it fails after the commit, a W_EXECUTE warning is added, because the
+# transaction has already been committed.
+# 
+# If the transaction is executing actions immediately (IMMEDIATE_MODE or start_execution),
+# the statement is executed at once and the value returned by DBI's 'do' method is returned:
+# a row count, '0E0' if no rows were affected, or undef if the statement failed. Otherwise
+# nothing is returned, and the statement is executed in order with the other actions.
+# 
+# If an options hash is provided with the key 'store_result', its value must be a scalar,
+# array, or code reference. When the statement is executed, the result is stored in the
+# scalar, pushed onto the array, or passed to the code as an argument.
+# 
+# This description was rewritten by Claude under the guidance of Michael McClennen.
 
 sub do_sql {
 
     my ($edt, $sql, $options) = @_;
     
-    # Substitute any table specifiers in the SQL statement for the actual table names.
+    # Substitute the actual table names for any table specifiers of the form <<NAME>>,
+    # except inside quoted values. If any of the specifiers are invalid, an exception
+    # will be thrown. [Added by Claude under the guidance of Michael McClennen]
     
-    # $sql =~ s{ << (\w+) >> }{ $TABLE{$1} || "_INVALID_<<$1>>" }xseg;
-    
-    # If any invalid tables were found, throw an exception.
-
-    if ( $sql =~ qr{ _INVALID_<< (\w+) >> | <<>> }xs )
-    {
-	my $bad_table = $1 || '';
-	croak "E_BAD_TABLE: invalid table name '$bad_table'";
-    }
+    $sql = $edt->_substitute_table_names($sql);
     
     # Otherwise, create a record containing this statement and then create a new action for it.
     
@@ -640,22 +727,33 @@ sub do_sql {
 
     if ( ref $options eq 'HASH' && $options->{store_result} )
     {
-	croak "result value must be a scalar or code ref" unless
-	    ref $options->{store_result} =~ /^SCALAR|^CODE/;
+	croak "the value of 'store_result' must be a scalar, array, or code reference"  # [Changed by Claude under the guidance of Michael McClennen]
+	    unless ref($options->{store_result}) =~ /^(?:SCALAR|ARRAY|CODE)$/;
 	
 	$parameters->{store_result} = $options->{store_result};
-	weaken $options->{store_result};
     }
-
-    # $$$ need sql statement labels. In fact, we need an SQL statement type.
     
-    # my $action = EditTransaction::Action->new($edt, '<SQL>', 'other', ':#s1', $parameters);
+    # Create an action with the operation 'sql' and no table. It needs no authorization or
+    # validation. Then handle it, which executes it if the transaction is executing actions
+    # immediately. [Changed by Claude under the guidance of Michael McClennen]
     
-    # $action->set_method('_execute_sql_action');
+    my $action = $edt->_new_action('sql', undef, $parameters);
     
-    # $edt->_handle_action($action, 'other');
-
-    # return $action->label;
+    $action->set_permission('unrestricted');
+    
+    # A statement that MariaDB would implicitly commit the transaction for is held until the
+    # transaction has been committed. It returns nothing, even in immediate mode, because it
+    # has not been executed yet. [Changed by Claude under the guidance of Michael McClennen]
+    
+    $action->{post_commit} = 1 if $edt->_is_ddl_statement($sql);
+    
+    $edt->_handle_action($action);
+    
+    # In immediate mode, return the result of the statement. Otherwise, return nothing.
+    # [Changed by Claude under the guidance of Michael McClennen]
+    
+    return if $action->{post_commit};
+    return $edt->{execution} ? $action->{result} : ();
 }
 
 

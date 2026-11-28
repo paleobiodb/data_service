@@ -53,11 +53,16 @@ sub initialize {
     
     # Rulesets for entering and updating data.
     
+    # [Changed by Claude under the guidance of Michael McClennen: these rules allow empty
+    # values, so that the empty string or null in a request body reaches the data entry
+    # code under the field's own name. parse_body_records used to fill in empty values
+    # itself, under the name they were given by, and dropped null values.]
+    
     $ds->define_ruleset('1.2:eduresources:urlparams' =>
-	{ param => 'eduresource_id', valid => VALID_IDENTIFIER('EDR'), alias => 'id' },
+	{ param => 'eduresource_id', allow_empty => 1, valid => VALID_IDENTIFIER('EDR'), alias => 'id' },
 	    "The identifier of the educational resource record to be updated. If it is",
 	    "empty, a new record will be created. You can also use the alias B<C<id>>.",
-	{ optional => 'status', valid => '1.2:eduresources:status' },
+	{ optional => 'status', allow_empty => 1, valid => '1.2:eduresources:status' },
 	    "This parameter should only be given if the logged-in user has administrator",
 	    "privileges on the educational resources table. It allows the resource to be",
 	    "activated or inactivated, controlling whether or not it appears on the",
@@ -92,6 +97,11 @@ sub initialize {
 	{ allow => '1.2:special_params' },
 	"^You can also use any of the L<special parameters|node:special>  with this request");
     
+    # [Changed by Claude under the guidance of Michael McClennen: these rules allow empty
+    # values, so that the empty string or null in a request body reaches the data entry
+    # code under the field's own name. parse_body_records used to fill in empty values
+    # itself, under the name they were given by, and dropped null values.]
+    
     $ds->define_ruleset('1.2:eduresources:bodyparams' =>
 	">>You may include one or more records in the body of the request, in JSON form.",
 	"The body must be either a single JSON object, or an array of objects. The fields",
@@ -99,26 +109,42 @@ sub initialize {
 	"the value must match the corresponding column in the C<B<$TABLE{RESOURCE_QUEUE}>> table",
 	"in the database.",
 	{ allow => '1.2:eduresources:urlparams' },
-	{ optional => '_label', valid => ANY_VALUE },
+	{ optional => '_label', allow_empty => 1, valid => ANY_VALUE },
 	    "This parameter is only necessary in body records, and then only if",
 	    "more than one record is included in a given request. This allows",
 	    "you to associate any returned error messages with the records that",
 	    "generated them. You may provide any non-empty value.",
-	{ optional => 'tags', valid => ANY_VALUE },
+	{ optional => 'tags', allow_empty => 1, valid => ANY_VALUE },
 	    "The value of this parameter should be a list of tag names, identifying",
 	    "the tags/headings with which this resource should be associated. You",
 	    "can specify this as either a comma-separated list in a string, or as a",
 	    "JSON list of strings. Alternatively, you can use the integer identifiers",
 	    "corresponding to the tags.",
-	{ optional => 'image_data', valid => ANY_VALUE },
+	{ optional => 'image_data', allow_empty => 1, valid => ANY_VALUE },
 	    "An image to be associated with this record, encoded into base64. The",
 	    "data may begin with the HTML prefix C<data:image/[type]; base64,>.");
+    
+    # [Added by Claude under the guidance of Michael McClennen: the records to delete may
+    # be given in the request body, with this ruleset, if no identifiers are given in the
+    # URL. The identifier in the delete ruleset is optional for that reason.]
+    
+    # [Changed by Claude under the guidance of Michael McClennen: these rules allow empty
+    # values, so that the empty string or null in a request body reaches the data entry
+    # code under the field's own name. parse_body_records used to fill in empty values
+    # itself, under the name they were given by, and dropped null values.]
+    
+    $ds->define_ruleset('1.2:eduresources:delete_body' =>
+	{ param => 'eduresource_id', allow_empty => 1, valid => VALID_IDENTIFIER('EDR'), alias => 'id' },
+	    "The identifier of a record to be deleted.",
+	{ optional => '_label', allow_empty => 1, valid => ANY_VALUE },
+	    "You may provide a label for each record, which will be included with any",
+	    "errors or warnings generated from it.");
     
     $ds->define_ruleset('1.2:eduresources:delete' =>
 	">>The following parameter may be given either in the URL or in",
 	"the request body. Either way, you may specify more than one value,",
 	"as a comma-separated list.",
-	{ param => 'eduresource_id', valid => VALID_IDENTIFIER('EDR'), list => ',', alias => 'id' },
+	{ optional => 'eduresource_id', valid => VALID_IDENTIFIER('EDR'), list => ',', alias => 'id' },
 	    "The identifier(s) of the resource record(s) to delete.",
 	{ optional => 'allow', valid => '1.2:eduresources:allowances', list => ',' },
 	    "Allow the operation to proceed with certain conditions or properties.",
@@ -173,8 +199,24 @@ sub update_resources {
     
     foreach my $r (@records)
     {
-	$r->{is_video} = 0 if $r->{is_video} eq '';
-	$edt->insert_update_record('RESOURCE_QUEUE', $r);
+	# [Changed by Claude under the guidance of Michael McClennen: is_video may be
+	# undefined.]
+	$r->{is_video} = 0 if defined $r->{is_video} && $r->{is_video} eq '';
+	
+	# [Changed by Claude under the guidance of Michael McClennen: the operation
+	# eduresources/update only updates existing records, so a record without an
+	# identifier gets an error instead of being inserted. This depended on the CREATE
+	# allowance, which EditTransaction no longer checks.]
+	
+	if ( $arg && $arg eq 'update' )
+	{
+	    $edt->update_record('RESOURCE_QUEUE', $r);
+	}
+	
+	else
+	{
+	    $edt->insert_update_record('RESOURCE_QUEUE', $r);
+	}
     }
     
     # If no errors have been detected so far, execute the queued actions inside a database
@@ -187,7 +229,10 @@ sub update_resources {
     
     $request->collect_edt_warnings($edt);
     
-    if ( $edt->errors )
+    # [Changed by Claude under the guidance of Michael McClennen: fatals, not errors,
+    # which also counts errors demoted by PROCEED, NOT_FOUND, or NOT_PERMITTED.]
+    
+    if ( $edt->fatals )
     {
     	$request->collect_edt_errors($edt);
     	die $request->exception(400, "Bad request");
@@ -265,9 +310,18 @@ sub delete_resources {
 
     my $dbh = $request->get_connection;
 
-    # Get the resources to delete from the URL paramters. This operation takes no body.
-
+    # Get the resources to delete from the URL parameters. [Changed by Claude under the
+    # guidance of Michael McClennen: if there are none, the records to delete are read
+    # from the request body.]
+    
     my (@id_list) = $request->clean_param_list('eduresource_id');
+    
+    unless ( @id_list )
+    {
+	@id_list = $request->parse_body_records({ }, '1.2:eduresources:delete_body');
+	
+	die $request->exception(400, "Bad request") if $request->errors;
+    }
     
     # Check for any allowances.
     
@@ -301,7 +355,10 @@ sub delete_resources {
     
     $request->collect_edt_warnings($edt);
     
-    if ( $edt->errors )
+    # [Changed by Claude under the guidance of Michael McClennen: fatals, not errors,
+    # which also counts errors demoted by PROCEED, NOT_FOUND, or NOT_PERMITTED.]
+    
+    if ( $edt->fatals )
     {
     	$request->collect_edt_errors($edt);
     	die $request->exception(400, "Bad request");
@@ -309,12 +366,19 @@ sub delete_resources {
     
     # Then return one result record for each deleted database record.
     
+    # [Changed by Claude under the guidance of Michael McClennen: each result includes the
+    # label of the record, if one was given in the request body.]
+    
     my @results;
+    my $labels = $edt->key_labels('RESOURCE_QUEUE') || { };
     
     foreach my $record_id ( $edt->deleted_keys )
     {
 	push @results, { eduresource_no => generate_identifier('EDR', $record_id),
 			 status => 'deleted' };
+	
+	$results[-1]{_label} = $labels->{$record_id}
+	    if $labels->{$record_id} && $labels->{$record_id} !~ /^[#]/;
     }
     
     $request->{main_result} = \@results;

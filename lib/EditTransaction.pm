@@ -37,7 +37,7 @@ no warnings 'uninitialized';
 # transaction initiation, commitment, and rollback, permission checking, and also error and
 # warning conditions.
 # 
-# This class can be subclassed (see ResourceEdit.pm, TimescaleEdit.pm) in order to provide
+# This class can be subclassed (see ResourceEdit.pm, SpecimenEdit.pm) in order to provide
 # additional logic for checking values and performing auxiliary operations in conjunction with
 # database inserts, updates, and deletes.
 
@@ -371,13 +371,18 @@ sub new {
     {
 	my $negated;
 	
-	if ( $k =~ /^NO_(.+)$/ )
-	{
-	    $k = $1;
-	    $negated = 1;
-	}
+	# A name starting with 'NO_' negates the allowance named by the rest of it, unless
+	# the whole name is itself an allowance, such as 'NO_LOG_MODE'.
+	# [Changed by Claude under the guidance of Michael McClennen]
 	
 	$k = $ALLOW_ALIAS{$k} || $k;
+	
+	if ( $k =~ /^NO_(.+)$/ && ! ( $ALLOW_BY_CLASS{$class}{$k} ||
+					$ALLOW_BY_CLASS{EditTransaction}{$k} ) )
+	{
+	    $k = $ALLOW_ALIAS{$1} || $1;
+	    $negated = 1;
+	}
 	
 	if ( $ALLOW_BY_CLASS{$class}{$k} || $ALLOW_BY_CLASS{EditTransaction}{$k} )
 	{
@@ -807,7 +812,8 @@ sub copy_allowances_from {
 	}
     }
     
-    my ($class, $from_class) = @_;
+    # [Removed by Claude under the guidance of Michael McClennen: a stray copy of the
+    # first line of this method, which redeclared $class and $from_class.]
 }
 
 
@@ -888,9 +894,7 @@ sub start_transaction {
 		$edt->_call_cleanup('errors');
 	    }
 	    
-	    my ($in_transaction) = $edt->{dbh}->selectrow_array('SELECT @@in_transaction');
-	    
-	    if ( $in_transaction )
+	    if ( _db_transaction_active($edt->{dbh}) )  # [Changed by Claude under the guidance of Michael McClennen]
 	    {
 		$edt->_rollback_transaction('errors');
 	    }
@@ -1001,7 +1005,7 @@ sub commit {
     {
 	if ( $edt->can_proceed )
 	{
-	    $edt->{transaction} = 'aborted';
+	    $edt->{transaction} = 'committed';  # [Changed by Claude under the guidance of Michael McClennen]
 	    $edt->{has_finished} = 1;
 	    return 1;
 	}
@@ -1041,7 +1045,10 @@ sub commit {
 	$edt->_call_finalize;
     }
     
-    else
+    # If the transaction cannot proceed, including because 'finalize_transaction' added an
+    # error or threw an exception, call 'cleanup_transaction'. [Changed by Claude under the guidance of Michael McClennen]
+    
+    unless ( $edt->can_proceed )
     {
 	$edt->_call_cleanup('errors');
     }
@@ -1053,6 +1060,19 @@ sub commit {
     {
 	$edt->{has_finished} = 1;
 	my $result = $edt->_commit_transaction;
+	
+	# Execute any statements from 'do_sql' that were held until the commit, or skip them
+	# if the commit failed. [Changed by Claude under the guidance of Michael McClennen]
+	
+	if ( $result )
+	{
+	    $edt->_execute_post_commit_sql;
+	}
+	
+	else
+	{
+	    $edt->_skip_post_commit_sql;
+	}
 	
 	if ( $edt->{log_lines} && $LOG_FILENAME )
 	{
@@ -1067,6 +1087,7 @@ sub commit {
     else
     {
 	$edt->_rollback_transaction('errors') if $edt->has_started;
+	$edt->_skip_post_commit_sql;  # [Changed by Claude under the guidance of Michael McClennen]
 	$edt->{has_finished} = 1;
 	$edt->{transaction} = 'failed';
 	return '';
@@ -1099,6 +1120,7 @@ sub rollback {
     {
 	$edt->_call_cleanup('call');
 	$edt->_rollback_transaction('call');
+	$edt->_skip_post_commit_sql;  # [Changed by Claude under the guidance of Michael McClennen]
 	$edt->{has_finished} = 1;
 	return 1;
     }
@@ -1134,12 +1156,20 @@ sub _start_transaction {
     
     if ( ref $TRANSACTION_INTERLOCK{$dbh} && $TRANSACTION_INTERLOCK{$dbh}->isa('EditTransaction') )
     {
-	my ($in_transaction) = $dbh->selectrow_array('SELECT @@in_transaction');
+	my $old_edt = $TRANSACTION_INTERLOCK{$dbh};
 	
-	if ( $in_transaction )
+	if ( _db_transaction_active($dbh) )  # [Changed by Claude under the guidance of Michael McClennen]
 	{
-	    $TRANSACTION_INTERLOCK{$dbh}->_rollback_transaction('interlock');
+	    $old_edt->_rollback_transaction('interlock');
 	}
+	
+	# The old transaction is finished, so that a later call to 'commit' or 'rollback'
+	# on it does nothing. Before, either one went on to commit or roll back the database
+	# transaction that this one is about to start. [Added by Claude under the guidance of
+	# Michael McClennen]
+	
+	$old_edt->{transaction} = 'aborted';
+	$old_edt->{has_finished} = 1;
     }
     
     # If we are in debug mode, print a line to the debugging stream
@@ -1152,7 +1182,18 @@ sub _start_transaction {
     # committed. If there was an uncommitted transaction that was initiated by this
     # module, it was rolled back earlier in this subroutine.
     
+    # The transaction is started with 'begin_work', which turns AutoCommit off until it is
+    # committed or rolled back. With AutoCommit on, a handle with mariadb_auto_reconnect set
+    # would silently reconnect if the connection were lost in the middle of the
+    # transaction, and the rest of the statements would be committed one at a time. With
+    # AutoCommit off, the driver does not reconnect, so they fail instead. START
+    # TRANSACTION is then issued as well, so that the database reports the transaction as
+    # active from the start, which '_check_transaction_intact' relies on. [Changed by
+    # Claude under the guidance of Michael McClennen]
+    
     eval {
+	$dbh->begin_work if $dbh->{AutoCommit};
+	
 	$dbh->do("START TRANSACTION");
 	
 	# Store a reference to this transaction, so that the interlock code above can
@@ -1185,12 +1226,12 @@ sub _start_transaction {
 	
 	$edt->{transaction} = 'failed';
 	
-	my ($in_transaction) = $dbh->selectrow_array('SELECT @@in_transaction');
-	
-	if ( $in_transaction )
+	if ( _db_transaction_active($dbh) )  # [Changed by Claude under the guidance of Michael McClennen]
 	{
 	    $edt->_rollback_transaction('errors');
 	}
+	
+	$edt->_check_lost_connection($dbh);  # [Added by Claude under the guidance of Michael McClennen]
 	
 	return 0;
     }
@@ -1221,7 +1262,7 @@ sub _commit_transaction {
     # Tell the database to commit the transaction.
     
     eval {
-	$dbh->do("COMMIT");
+	_db_commit($dbh);  # [Changed by Claude under the guidance of Michael McClennen]
 	$TRANSACTION_INTERLOCK{$dbh} = undef;
 	
 	$edt->{transaction} = 'committed';
@@ -1238,21 +1279,29 @@ sub _commit_transaction {
 	$edt->error_line($@);
 	$edt->add_condition('E_EXECUTE', 'an exception occurred while committing the transaction');
 
-	my ($in_transaction) = $dbh->selectrow_array('SELECT @@in_transaction');
-
-	if ( $in_transaction )
+	# The rollback may itself fail if the connection has been lost, in which case the
+	# database has already rolled the transaction back. [Changed by Claude under the
+	# guidance of Michael McClennen]
+	
+	if ( _db_transaction_active($dbh) )
 	{
 	    $edt->debug_line( " <<< ROLLBACK TRANSACTION $edt->{unique_id} FROM exception\n" );
 	    
-	    $dbh->do("ROLLBACK");
+	    eval { _db_rollback($dbh) };
 	    
-	    eval {
-		$edt->{transaction} = 'failed';
-		$edt->{rollback_count}++;
-	    };
-	    
-	    return '';
+	    $edt->{rollback_count}++;
 	}
+	
+	# Either way the commit did not happen, so the transaction has failed. If no
+	# transaction was active, the database must already have rolled it back.
+	# [Changed by Claude under the guidance of Michael McClennen]
+	
+	$TRANSACTION_INTERLOCK{$dbh} = undef;
+	$edt->{transaction} = 'failed';
+	
+	$edt->_check_lost_connection($dbh);  # [Added by Claude under the guidance of Michael McClennen]
+	
+	return '';
     }
 
     # If we get here, we know that the commit succeeded.
@@ -1286,19 +1335,26 @@ sub _rollback_transaction {
     
     eval {
 	$TRANSACTION_INTERLOCK{$dbh} = undef;
-	$dbh->do("ROLLBACK");
+	_db_rollback($dbh);  # [Changed by Claude under the guidance of Michael McClennen]
 	
 	$edt->{transaction} = 'aborted';
 	$edt->{rollback_count}++;
     };
     
     # If an exception was thrown by the ROLLBACK statement, print the exception to the error
-    # stream and add an error condition.
+    # stream and add an error condition. If the connection has been lost, the database has
+    # already rolled the transaction back, so no condition is added. [Changed by Claude
+    # under the guidance of Michael McClennen: the case of a lost connection.]
     
     if ( $@ && $edt->{transaction} ne 'aborted' )
     {
 	$edt->error_line($@);
-	$edt->add_condition('E_EXECUTE', 'an exception occurred while rolling back the transaction');
+	
+	unless ( $edt->_check_lost_connection($dbh) )
+	{
+	    $edt->add_condition('E_EXECUTE', 'an exception occurred while rolling back the transaction');
+	}
+	
 	$edt->{transaction} = 'aborted';
     }
     
@@ -1313,11 +1369,93 @@ sub _rollback_transaction {
 }
 
 
+# _db_transaction_active ( dbh )
+# 
+# Return true if a database transaction may be active on the specified handle: either
+# AutoCommit is off, or the database reports an active transaction. If the database cannot
+# be asked, which happens if the connection has been lost, rely on AutoCommit alone. When a
+# connection is lost, the database rolls back any transaction that was active on it.
+# 
+# Added by Claude under the guidance of Michael McClennen.
+
+sub _db_transaction_active {
+    
+    my ($dbh) = @_;
+    
+    return 1 unless $dbh->{AutoCommit};
+    
+    my ($in_transaction) = eval { $dbh->selectrow_array('SELECT @@in_transaction') };
+    
+    return $in_transaction;
+}
+
+
+# _check_lost_connection ( dbh )
+# 
+# This is called after starting, committing, or rolling back a transaction has failed. If
+# the connection to the database has been lost, disconnect the handle. The database has
+# already rolled back any transaction that was active on it, but DBI may not have been
+# able to turn AutoCommit back on, which leaves the handle unusable: with AutoCommit off,
+# the driver will not reconnect. Disconnecting it lets the code that provides the handle,
+# such as Dancer::Plugin::Database, see that it must make a new connection. Return true if
+# the connection has been lost, and false otherwise.
+# 
+# Added by Claude under the guidance of Michael McClennen.
+
+sub _check_lost_connection {
+    
+    my ($edt, $dbh) = @_;
+    
+    # Return true if the handle has already been disconnected, and false if the
+    # connection is still there. Otherwise, disconnect the handle and return true.
+    
+    return 1 unless $dbh->{Active};
+    
+    return '' if eval { $dbh->ping };
+    
+    $edt->error_line("The connection to the database was lost; disconnecting the handle");
+    
+    eval { $dbh->disconnect };
+    
+    return 1;
+}
+
+
+# _db_commit ( dbh ) and _db_rollback ( dbh )
+# 
+# Commit or roll back the transaction on the specified handle. If AutoCommit is off, use
+# the DBI methods, which turn AutoCommit back on if the transaction was started with
+# 'begin_work'. Otherwise, the transaction was not started through DBI, so issue the
+# statement directly.
+# 
+# Added by Claude under the guidance of Michael McClennen.
+
+sub _db_commit {
+    
+    my ($dbh) = @_;
+    
+    $dbh->{AutoCommit} ? $dbh->do("COMMIT") : $dbh->commit;
+}
+
+
+sub _db_rollback {
+    
+    my ($dbh) = @_;
+    
+    $dbh->{AutoCommit} ? $dbh->do("ROLLBACK") : $dbh->rollback;
+}
+
+
 sub _call_initialize {
     
     my ($edt) = @_;
     
     local($@);
+    
+    # Record that 'initialize_transaction' was called, so that 'cleanup_transaction' is only
+    # called for a transaction that was initialized. [Changed by Claude under the guidance of Michael McClennen]
+    
+    $edt->{initialize_called} = 1;
     
     eval {
 	$edt->initialize_transaction($edt->{default_table});
@@ -1356,6 +1494,13 @@ sub _call_finalize {
 sub _call_cleanup {
     
     my ($edt, $reason) = @_;
+    
+    # Call 'cleanup_transaction' at most once for each transaction, and only if
+    # 'initialize_transaction' was called.
+    # [Changed by Claude under the guidance of Michael McClennen]
+    
+    return if $edt->{cleanup_called} || ! $edt->{initialize_called};
+    $edt->{cleanup_called} = 1;
     
     local($@);
     
@@ -1408,6 +1553,10 @@ sub initialize_transaction {
 # This method is called at the end of every successful transaction. It is passed the name that was
 # designated as the "main table" for this transaction. The method is designed to be overridden by
 # subclasses, so that any necessary work can be carried out at the end of the transaction.
+# 
+# If this method executes SQL statements, it must not catch and ignore an exception thrown
+# by one of them. See '_check_transaction_intact' in EditTransaction::Execution. [Added by
+# Claude under the guidance of Michael McClennen]
 
 sub finalize_transaction {
 
@@ -1458,6 +1607,10 @@ sub initialize_action {
 # Whenever possible, it is better to make auxiliary changes to the database in
 # the 'after_action' method, because at that point you know that the action
 # itself has succeeded.
+# 
+# If this method executes SQL statements, it must not catch and ignore an exception thrown
+# by one of them. See '_check_transaction_intact' in EditTransaction::Execution. [Added by
+# Claude under the guidance of Michael McClennen]
 
 sub before_action {
 
@@ -1475,6 +1628,10 @@ sub before_action {
 # the newly inserted record. For update, replace, delete, and do_sql actions,
 # $result will get the result of the database statement that was executed. For
 # other actions, it will get the result returned by the action method.
+# 
+# If this method executes SQL statements, it must not catch and ignore an exception thrown
+# by one of them. See '_check_transaction_intact' in EditTransaction::Execution. [Added by
+# Claude under the guidance of Michael McClennen]
 
 sub after_action {
 
@@ -1490,7 +1647,7 @@ sub after_action {
 
 sub cleanup_action {
     
-    my ($edt, $action, $operation, $table_specifier);
+    my ($edt, $action, $operation, $table_specifier) = @_;  # [Changed by Claude under the guidance of Michael McClennen]
 }
 
 
@@ -1549,10 +1706,50 @@ sub other_keys {
 }
 
 
-sub superior_keys {
+# auth_keys ( [table] )
+# 
+# Return the keys of the records in superior tables that were affected by executed actions
+# on subordinate tables. The superior table of a subordinate table is the one named by its
+# AUTH_TABLE property, and the key values come from the column named by AUTH_KEY. If a
+# table is given, return only the keys of records in that superior table. Each key is
+# returned once, even if several actions affected the same record. A record that a
+# subordinate record was moved away from by an update or replace is included along with
+# the one it was moved to. In scalar context, return the number of keys. If the
+# transaction failed or was rolled back, return nothing.
+# 
+# [Changed by Claude under the guidance of Michael McClennen: this method was a stub]
+# 
+# [Changed by Claude under the guidance of Michael McClennen: renamed from 'superior_keys',
+# to match the AUTH_TABLE and AUTH_KEY properties.]
+
+sub auth_keys {
 
     my ($edt, $table_key) = @_;
-    # return $edt->_result_keys('superior_keys', $table_key);
+    
+    if ( $edt->status =~ /^failed|^aborted/ )
+    {
+	return wantarray ? () : 0;
+    }
+    
+    my (@result_list, %seen);
+    
+  ACTION:
+    foreach my $action ( $edt->{action_list}->@* )
+    {
+	next ACTION unless $action && $action->status eq 'executed';
+	
+	my $tableinfo = $edt->table_info_ref($action->table) || next ACTION;
+	my $auth_table = $tableinfo->{AUTH_TABLE} || next ACTION;
+	
+	next ACTION if $table_key && $table_key ne $auth_table;
+	
+	foreach my $key ( $action->linkvalues, $action->old_linkvalues )
+	{
+	    push @result_list, $key if defined $key && ! $seen{$auth_table}{$key}++;
+	}
+    }
+    
+    return wantarray ? @result_list : scalar(@result_list);
 }
 
 
@@ -1566,6 +1763,14 @@ sub failed_keys {
 sub _result_keys {
     
     my ($edt, $type, $table_key) = @_;
+    
+    # If the transaction was rolled back, no action remains executed, so only failed
+    # actions are reported. [Changed by Claude under the guidance of Michael McClennen]
+    
+    if ( $type ne 'failed' && $edt->status =~ /^failed|^aborted/ )
+    {
+	return wantarray ? () : 0;
+    }
 
     # Scan through the action list, collecting all of the keys associated with
     # successfully executed actions of the requested type.
@@ -1713,7 +1918,10 @@ sub _result_keys {
 # }
 
 
-# sub count_superior_key {
+# [Changed by Claude under the guidance of Michael McClennen: renamed to match the method
+# 'auth_keys', which was renamed from 'superior_keys', along with the hash key below.]
+
+# sub count_auth_key {
 
 #     my ($edt, $table_key, $keyval) = @_;
     
@@ -1723,14 +1931,14 @@ sub _result_keys {
 # 	{
 # 	    if ( $keyval = $action->keyval )
 # 	    {
-# 		$edt->{superior_keys}{$table_key}{$keyval} = 1;
+# 		$edt->{auth_keys}{$table_key}{$keyval} = 1;
 # 	    }
 # 	}
 #     }
     
 #     elsif ( $keyval )
 #     {
-# 	$edt->{superior_keys}{$table_key}{$keyval} = 1;
+# 	$edt->{auth_keys}{$table_key}{$keyval} = 1;
 #     }
 # }
 
@@ -1781,6 +1989,14 @@ sub record_count {
 }
 
 
+# exec_count ( )
+# 
+# Return the number of actions that have been executed. This includes actions whose changes
+# were later undone because the transaction was rolled back, so it shows how far execution
+# got. Use 'has_committed' to find out whether the changes were kept.
+# 
+# Added by Claude under the guidance of Michael McClennen.
+
 sub exec_count {
     
     return $_[0]{exec_count} || 0;
@@ -1830,7 +2046,7 @@ sub set_attr_key {
     croak "you must specify an attribute name" unless $attr;
     croak "you must specify a key" unless $key;
     croak "attribute '$attr' is not a hash" if exists $edt->{attrs}{$attr} &&
-	! ref $edt->{attrs}{$attr} eq 'HASH';
+	ref $edt->{attrs}{$attr} ne 'HASH';  # [Changed by Claude under the guidance of Michael McClennen]
     
     $edt->{attrs}{$attr}{$key} = $value;
 }
@@ -1843,7 +2059,7 @@ sub set_attr_2key {
     croak "you must specify an attribute name" unless $attr;
     croak "you must specify two keys" unless $key && $key2;
     croak "attribute '$attr' is not a hash" if exists $edt->{attrs}{$attr} &&
-	! ref $edt->{attrs}{$attr} eq 'HASH';
+	ref $edt->{attrs}{$attr} ne 'HASH';  # [Changed by Claude under the guidance of Michael McClennen]
     
     $edt->{attrs}{$attr}{$key}{$key2} = $value;
 }

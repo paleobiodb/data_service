@@ -7,8 +7,11 @@ package EditTransaction::Validation;
 
 use strict;
 
-use Encode qw(encode);
+# FB_CROAK and LEAVE_SRC were added by Claude under the guidance of Michael McClennen.
+use Encode qw(encode FB_CROAK LEAVE_SRC);
+use DBI qw(:sql_types);
 use Carp qw(carp croak);
+use Math::BigInt;  # [Added by Claude under the guidance of Michael McClennen]
 use Permissions;
 
 use Role::Tiny;
@@ -182,6 +185,16 @@ sub validate_against_schema {
 	
 	# Otherwise, the column has no assigned value.
 	
+	# If a client module has already reported an error for the value of this field,
+	# skip the checks below, which would report the same problem a second time. The
+	# action cannot be executed while it has an error, so the value need not be
+	# stored. [Added by Claude under the guidance of Michael McClennen]
+	
+	if ( defined $fieldname && $action->field_has_error($fieldname) )
+	{
+	    next COLUMN;
+	}
+	
 	# Determine the stored value for this column
 	# ------------------------------------------
 	
@@ -336,11 +349,16 @@ sub validate_against_schema {
 	# For an 'update' operation, the requirement is only checked if the
 	# column is given a new value.
 	
+	# [Changed by Claude under the guidance of Michael McClennen: if the record has no field
+	# for the column, the condition names the column's alternate name if it has one, since
+	# that is the field the record should have given. The column name was used, for example
+	# 'reference_no' instead of 'reference_id'.]
+
 	if ( $cr->{REQUIRED} && ($operation !~ /^update/ || $fieldname) )
 	{
 	    if ( ! defined $value || $value eq '' )
 	    {
-		$edt->add_condition('E_REQUIRED', $fieldname || $colname);
+		$edt->add_condition('E_REQUIRED', $fieldname || $cr->{ALTERNATE_NAME} || $colname);
 	    }
 	}
 	
@@ -524,6 +542,34 @@ sub validate_data_column {
 	}
     }
     
+    # If this class includes an application role that implements 'check_data_column', call
+    # it now. It may return an error condition, or a true result and a cleaned value that
+    # replaces the one given, for example a key value unpacked from an external identifier.
+    # The cleaned value is then validated in the usual way. [Added by Claude under the
+    # guidance of Michael McClennen: this call was lost when this method was rewritten]
+    
+    my $value_changed;
+    
+    if ( defined $value && $edt->can('check_data_column') )
+    {
+	my ($app_result, $clean_value, $additional) =
+	    $edt->check_data_column($cr, $action->operation, $action->permission, $value, $fieldname);
+	
+	$edt->add_condition($action, $additional->@*) if ref $additional eq 'ARRAY';
+	
+	if ( ref $app_result eq 'ARRAY' )
+	{
+	    $edt->add_condition($action, $app_result->@*);
+	    return 'ignore';
+	}
+	
+	elsif ( $app_result )
+	{
+	    $value = $clean_value;
+	    $value_changed = 1;
+	}
+    }
+    
     # If this column is a foreign key, validation cannot be completed until execution time.
     
     if ( my $foreign_table = $cr->{FOREIGN_KEY} )
@@ -534,24 +580,26 @@ sub validate_data_column {
 	# action reference, check to make sure that the reference is resolvable and that
 	# the referenced action uses the proper table.
 	
-	if ( $value =~ /^&/ )
+	if ( $value && $value =~ /^&/ )
 	{
 	    my $ref_action = $edt->{action_ref}{$value};
 	    
 	    unless ( $ref_action )
 	    {
 		$edt->add_condition($action, 'E_BAD_REFERENCE', '_unresolved_', $fieldname, $value);
+		return 'ignore';
 	    }
 	    
 	    unless ( $ref_action->table eq $foreign_table )
 	    {
 		$edt->add_condition($action, 'E_BAD_REFERENCE', '_mismatch_', $fieldname, $value);
+		return 'ignore';
 	    }
 	    
 	    $action->add_precheck($colname, $fieldname, 'foreign_key',
 				  $foreign_table, $cr->{FOREIGN_COL});
 	    
-	    return 'ignore';
+	    return ('unquoted', $value);
 	}
 	
 	# If the value is not an action reference and is not empty, add a pre-check.
@@ -601,7 +649,14 @@ sub validate_data_column {
 	return 'ignore';
     }
     
-    # Otherwise, return the result and the cleaned value if one was returned.
+    # Otherwise, return the result and the cleaned value if one was returned. If the value
+    # was changed by 'check_data_column' and is otherwise valid as it is, return it as the
+    # cleaned value. [Changed by Claude under the guidance of Michael McClennen]
+    
+    if ( $value_changed && ! $result )
+    {
+	return ('clean', $value);
+    }
     
     return ($result, $new_value);
 }
@@ -641,8 +696,9 @@ sub validate_special_column {
 	unless ( $cr->{TypeMain} eq 'datetime' )
 	{
 	    my $reportname = $fieldname || $colname;
+	    my $tablename = $action->table;
 	    
-	    $edt->error_line("Error: table '$action->table', column '$reportname':");
+	    $edt->error_line("Error: table '$tablename', column '$reportname':");
 	    $edt->error_line("    directive '$directive' requires a column type of " .
 			     "date, time, datetime, or timestamp");
 	    
@@ -704,7 +760,7 @@ sub validate_special_column {
 	    
 	    else
 	    {
-		$edt->add_condition('main', 'E_PERM', 'fixup_mode', $action->table);
+		$edt->add_condition('main', 'E_PERMISSION', 'fixup_mode', $action->table);
 		return 'ignore';
 	    }
 	}
@@ -750,8 +806,9 @@ sub validate_special_column {
 	unless ( $cr->{TypeMain} eq 'boolean' || $cr->{TypeMain} eq 'integer' )
 	{
 	    my $reportname = $fieldname || $colname;
+	    my $tablename = $action->table;
 	    
-	    $edt->error_line("Error: table '$action->table', column '$reportname':");
+	    $edt->error_line("Error: table '$tablename', column '$reportname':");
 	    $edt->error_line("    directive '$directive' requires a column type of " .
 			     "boolean or integer");
 	    
@@ -847,7 +904,13 @@ sub validate_data_value {
     
     if ( $maintype eq 'char' )
     {
-	return $edt->validate_char_value($cr->{TypeParams}, $value, $fieldname, $cr->{ALLOW_TRUNCATE});
+	return $edt->validate_char_value($cr->{TypeParams}, $value, $fieldname,
+					 $cr->{ALLOW_TRUNCATE});
+    }
+    
+    elsif ( $maintype eq 'binary' )
+    {
+	return $edt->validate_binary_value($cr->{TypeParams}, $value, $fieldname);
     }
     
     elsif ( $maintype eq 'boolean' )
@@ -860,9 +923,17 @@ sub validate_data_value {
 	return $edt->validate_integer_value($cr->{TypeParams}, $value, $fieldname);
     }
     
+    # [Added by Claude under the guidance of Michael McClennen]
+    
+    elsif ( $maintype eq 'bits' )
+    {
+	return $edt->validate_bits_value($cr->{TypeParams}, $value, $fieldname);
+    }
+    
     elsif ( $maintype eq 'fixed' )
     {
-	return $edt->validate_fixed_value($cr->{TypeParams}, $value, $fieldname, $cr->{ALLOW_TRUNCATE});
+	return $edt->validate_fixed_value($cr->{TypeParams}, $value, $fieldname,
+					  $cr->{ALLOW_TRUNCATE});
     }
     
     elsif ( $maintype eq 'floating' )
@@ -897,7 +968,7 @@ sub validate_data_value {
 
 # validate_char_value ( type, value, fieldname, can_truncate )
 # 
-# Check that the specified value is suitable for storing into a boolean column in the
+# Check that the specified value is suitable for storing into a character/text column in the
 # database. If it is not, return an error condition as a listref.
 # 
 # If the value is good, return a canonical version suitable for storing into the column. An
@@ -905,28 +976,92 @@ sub validate_data_value {
 # warning condition as a listref. The third return value, if present, will indicate that the
 # returned value has already been quoted.
 
+# _charset_problem ( charset, value )
+# 
+# If the specified value contains a character that cannot be stored in a column with the
+# specified MariaDB character set, return the first such character. Otherwise, return
+# false. The utf8mb4 and binary character sets can store anything. For utf8mb3 (also called
+# utf8), any character outside the Basic Multilingual Plane is rejected. For the character
+# sets listed in %CHARSET_ENCODING, the value is checked using the corresponding Perl
+# encoding. MariaDB's latin1 is cp1252, not ISO-8859-1. Values for columns with any other
+# character set are not checked here, and are left to the database.
+# 
+# Added by Claude under the guidance of Michael McClennen.
+
+our (%CHARSET_ENCODING) = ( latin1 => 'cp1252', latin2 => 'iso-8859-2', ascii => 'ascii',
+			    greek => 'iso-8859-7', hebrew => 'iso-8859-8', koi8r => 'koi8-r',
+			    cp1250 => 'cp1250', cp1251 => 'cp1251', cp1256 => 'cp1256',
+			    cp1257 => 'cp1257' );
+
+sub _charset_problem {
+    
+    my ($edt, $charset, $value) = @_;
+    
+    return '' unless defined $value && $value ne '' && $charset;
+    
+    if ( $charset eq 'utf8mb3' || $charset eq 'utf8' )
+    {
+	return $value =~ /([^\x{0}-\x{FFFF}])/ ? $1 : '';
+    }
+    
+    elsif ( my $encoding = $CHARSET_ENCODING{$charset} )
+    {
+	# Most values can be encoded, so check the whole value first. Only if that fails,
+	# look for the first character that cannot be encoded.
+	
+	return '' if eval { encode($encoding, $value, FB_CROAK | LEAVE_SRC); 1 };
+	
+	foreach my $char ( split //, $value )
+	{
+	    return $char unless eval { encode($encoding, $char, FB_CROAK | LEAVE_SRC); 1 };
+	}
+    }
+    
+    return '';
+}
+
+
 sub validate_char_value {
     
     my ($edt, $type, $value, $fieldname, $can_truncate) = @_;
     
-    my ($subtype, $size, $var, $charset) = ref $type eq 'ARRAY' ? $type->@* : $type || '';
+    my ($sizetype, $size, $var, $charset) = ref $type eq 'ARRAY' ? $type->@* : $type || '';
     
-    my ($value_size, $truncated, $dbh, $quoted);
+    my ($value_size, $word, $dbh, $quoted);
     
-    # If the character set of a text/char column is not utf8, then encode the value into the
-    # proper character set before checking the length.
+    # Reject the value if it contains a character that cannot be stored in the column's
+    # character set. [Changed by Claude under the guidance of Michael McClennen]
     
-    if ( $subtype eq 'text' && $charset && $charset ne 'utf8' )
+    if ( my $bad_char = $edt->_charset_problem($charset, $value) )
     {
-	# If the column is latin1, we can do the conversion in Perl.
+	return [ 'E_CHARSET', $fieldname, $bad_char, sprintf("U+%04X", ord $bad_char), $charset ];
+    }
+    
+    # If the column is a char/varchar, the declared size is the number of characters
+    # that can be stored, regardless of character set.
+    
+    if ( $sizetype eq 'specified' )
+    {
+	$value_size = length($value);
+	$word = 'characters';
+    }
+    
+    # If the column is one of the text types, the size limit is in bytes in the
+    # column's character set.
+    
+    else
+    {
+	$word = 'bytes';
 	
-	if ( $charset eq 'latin1' )
+	if ( ! $charset || $charset =~ /^utf8/ )
 	{
-	    $value = encode('cp1252', $value);
-	    $value_size = length($value);
+	    $value_size = length(encode('UTF-8', $value));
 	}
 	
-	# Otherwise, we must let the database do the conversion.
+	elsif ( $charset eq 'latin1' )
+	{
+	    $value_size = length(encode('cp1252', $value));
+	}
 	
 	else
 	{
@@ -936,45 +1071,70 @@ sub validate_char_value {
 	}
     }
     
-    else
-    {
-	$value_size = length(encode('UTF-8', $value));
-    }
-    
     # If the size of the value exceeds the size of the column, then we either truncate the data if
     # allowed or else reject the value.
     
     if ( $size && $value_size > $size )
     {
-	my $word = $subtype eq 'text' ? 'characters' : 'bytes';
+	# If we can truncate the value, then do so. But only do this for char/varchar
+	# columns. Trying to truncate to a byte size is too involved.
 	
-	# If we can truncate the value, then do so. If the character set is neither utf8 nor
-	# latin1, have the database do it.
-	
-	if ( $can_truncate )
+	if ( $can_truncate && $sizetype eq 'specified' )
 	{
-	    if ( $quoted )
-	    {
-		($truncated) = $dbh->selectrow_array("SELECT left(convert($quoted using $charset)), $size)");
-	    }
+	    my $truncated = substr($value, 0, $size);
 	    
-	    else
-	    {
-		$truncated = substr($value, 0, $size);
-	    }
-	    
-	    return ('clean', $truncated, [ 'W_TRUNC', $fieldname, "value was truncated to $size $word" ]);
+	    return ('clean', $truncated, [ 'W_TRUNC', $fieldname,
+					   "value was truncated to $size $word" ]);
 	}
 	
 	else
 	{
-	    return [ 'E_WIDTH', $fieldname, "value exceeds column size of $size $word (was $value_size)" ];
+	    return [ 'E_WIDTH', $fieldname,
+		     "value exceeds column size of $size $word (was $value_size)" ];
 	}
     }
     
     # If the value is valid as-is, return the empty list.
     
     return;
+}
+
+
+# validate_binary_value ( type, value, fieldname )
+# 
+# Check that the specified value is suitable for storing into a binary/blob column in the
+# database. If it is not, return an error condition as a listref.
+# 
+# If the value is good, return empty. If the value is too wide for the column, return an error
+# condition.
+
+sub validate_binary_value {
+    
+    my ($edt, $type, $value, $fieldname) = @_;
+    
+    my ($sizetype, $size, $var) = ref $type eq 'ARRAY' ? $type->@* : $type || '';
+
+    if ( utf8::is_utf8($value) )
+    {
+	$value = encode('UTF-8', $value);
+    }
+    
+    my $value_size = length($value);
+    
+    # If the size of the value exceeds the size of the column, reject the value.
+    
+    if ( $size && $value_size > $size )
+    {
+	return [ 'E_WIDTH', $fieldname,
+		 "value exceeds column size of $size bytes (was $value_size)" ];
+    }
+    
+    # Otherwise, quote the result as a binary string.
+    
+    else
+    {
+	return ('unquoted', $edt->dbh->quote($value, SQL_VARBINARY));
+    }
 }
 
 
@@ -997,7 +1157,7 @@ sub validate_boolean_value {
     
     if ( $value =~ qr{ ^ \s* $ }xs )
     {
-	return (1, undef);
+	return ('clean', undef);
     }
     
     elsif ( $value =~ qr{ ^ \s* (?: ( 1 | true | yes | y | on ) | 
@@ -1041,7 +1201,7 @@ sub validate_integer_value {
     
     my ($unsigned, $size) = ref $type eq 'ARRAY' ? $type->@* : $type;
     
-    my $max = $type eq 'unsigned' ? $UNSIGNED_BOUND{$size} : $SIGNED_BOUND{$size};
+    my $max = $unsigned eq 'unsigned' ? $UNSIGNED_BOUND{$size} : $SIGNED_BOUND{$size};
     
     # First make sure that the value is either empty or matches the proper format. A value which
     # is empty or contains only whitespace will be treated as a NULL.
@@ -1053,18 +1213,29 @@ sub validate_integer_value {
     
     elsif ( $value !~ qr{ ^ \s* ( [-+]? ) \s* ( \d+ ) \s* $ }xs )
     {
-	my $phrase = $type eq 'unsigned' ? 'an unsigned' : 'an';
+	my $phrase = $unsigned eq 'unsigned' ? 'an unsigned' : 'an';
 	
 	return [ 'E_FORMAT', $fieldname, "value must be $phrase integer" ];
     }
     
-    elsif ( $type eq 'unsigned' )
+    elsif ( $unsigned eq 'unsigned' )
     {
 	$value = $2;
 	
 	if ( $1 && $1 eq '-' )
 	{
-	    return [ 'E_RANGE', $fieldname, "value must an unsigned integer" ];
+	    return [ 'E_RANGE', $fieldname, "value must be an unsigned integer" ];
+	}
+	
+	elsif ( $size eq 'big' )
+	{
+	    my $dbh = $edt->dbh;
+	    my ($too_big) = $dbh->selectrow_array("SELECT $value > $max");
+	    
+	    if ( $too_big )
+	    {
+		return [ 'E_RANGE', $fieldname, "value must be less than or equal to $max" ];
+	    }
 	}
 	
 	elsif ( defined $max && $value > $max )
@@ -1081,7 +1252,18 @@ sub validate_integer_value {
 	{
 	    my $lower = $max + 1;
 	    
-	    if ( $value > $max || (-1 * $value) > $lower )
+	    if ( $size eq 'big' )
+	    {
+		my $dbh = $edt->dbh;
+		my ($too_big) = $dbh->selectrow_array("SELECT $value > $max or $value < -$max - 1");
+		
+		if ( $too_big )
+		{
+		    return [ 'E_RANGE', $fieldname, "value must lie between -$lower and $max" ];
+		}
+	    }
+	    
+	    elsif ( $value > $max || (-1 * $value) > $lower )
 	    {
 		return [ 'E_RANGE', $fieldname, "value must lie between -$lower and $max" ];
 	    }
@@ -1091,6 +1273,53 @@ sub validate_integer_value {
     # If the value is valid as-is, return the empty list.
 
     return;
+}
+
+
+# validate_bits_value ( type, value, fieldname )
+# 
+# Check that the specified value is suitable for storing into a bit column of the size given
+# by $type. The value may be a non-negative integer, or a binary literal of the form b'0101'
+# or 0b0101. If it is not, return an error condition. Otherwise, return the value as an
+# unquoted decimal integer, because a quoted value would be stored as a string of
+# characters. A value which is empty or contains only whitespace will be treated as a NULL.
+# 
+# Added by Claude under the guidance of Michael McClennen.
+
+sub validate_bits_value {
+    
+    my ($edt, $type, $value, $fieldname) = @_;
+    
+    my ($size) = ref $type eq 'ARRAY' ? $type->@* : $type;
+    
+    my $number;
+    
+    if ( $value =~ qr{ ^ \s* $ }xs )
+    {
+	return ('clean', undef);
+    }
+    
+    elsif ( $value =~ qr{ ^ \s* (\d+) \s* $ }xs )
+    {
+	$number = Math::BigInt->new($1);
+    }
+    
+    elsif ( $value =~ qr{ ^ \s* (?: b ' ([01]+) ' | 0b ([01]+) ) \s* $ }xsi )
+    {
+	$number = Math::BigInt->from_bin($1 // $2);
+    }
+    
+    else
+    {
+	return [ 'E_FORMAT', $fieldname, "value must be a non-negative integer or a binary literal" ];
+    }
+    
+    if ( $size && length($number->as_bin) - 2 > $size )
+    {
+	return [ 'E_RANGE', $fieldname, "value must fit in $size bits" ];
+    }
+    
+    return ('unquoted', $number->bstr);
 }
 
 
@@ -1119,7 +1348,7 @@ sub validate_fixed_value {
     
     elsif ( $value !~ $DECIMAL_NUMBER_RE )
     {
-	my $phrase = $unsigned ? 'an unsigned' : 'a';
+	my $phrase = $unsigned eq 'unsigned' ? 'an unsigned' : 'a';
 	
 	return ['E_FORMAT', $fieldname, "value must be $phrase decimal number" ];
     }
@@ -1128,7 +1357,7 @@ sub validate_fixed_value {
     {
 	# If the column is unsigned, make sure there is no minus sign.
 	
-	if ( $unsigned && defined $1 && $1 eq '-' )
+	if ( $unsigned eq 'unsigned' && defined $1 && $1 eq '-' )
 	{
 	    return [ 'E_RANGE', $fieldname, "value must be an unsigned decimal number" ];
 	}
@@ -1370,6 +1599,11 @@ sub validate_datetime_value {
     my ($edt, $type, $value, $fieldname) = @_;
     
     my ($specific) = ref $type eq 'ARRAY' ? $type->@* : $type;
+
+    if ( $value eq '' )
+    {
+	return ('clean', undef);
+    }
     
     if ( $value =~ qr{ ^ now (?: [(] [)] ) ? $ }xsi )
     {

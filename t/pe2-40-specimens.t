@@ -11,16 +11,20 @@ use strict;
 use feature 'unicode_strings';
 use feature 'fc';
 
-use Test::More tests => 13;
+use Test::More tests => 18;
 
 use lib qw(lib ../lib t);
 
 use CoreFunction qw(connectDB configData);
-use TableDefs qw(%TABLE);
+use TableDefs qw(%TABLE original_table_name);
 use CoreTableDefs;
 
 use Tester;
-use EditTester;
+
+# [Changed by Claude under the guidance of Michael McClennen: PBDBTester, a subclass of
+# EditTester, provides safe_clear_table and get_session_authinfo.]
+
+use PBDBTester;
 
 # use Data::Dumper::Concise;
 
@@ -50,13 +54,23 @@ my $T = Tester->new({ prefix => 'data1.2' });
 # two tests in this file.
 
 $T->test_mode('session_data', 'enable') || BAIL_OUT("could not select test session data");
-$T->test_mode('specimen_data', 'enable') || BAIL_OUT("could not select test specimen tables");
-$T->test_mode('occurrence_data', 'enable') || BAIL_OUT("could not select test occurrence tables");
 
 # Finally, grab a database connection and check to make sure that we are actually looking at the
 # test tables. That will give us confidence to clear the tables between tests.
 
-my $ET = EditTester->new('SpecimenEdit');
+my $ET = PBDBTester->new('SpecimenEdit');
+
+# [Changed by Claude under the guidance of Michael McClennen: every table group that
+# SpecimenEdit writes to is switched to the test database by select_module_tables, which
+# bails out if any of its tables cannot be switched.]
+
+$ET->select_module_tables($T, 'SpecimenEdit');
+
+
+# The collections copied into the test tables. [Added by Claude under the guidance of
+# Michael McClennen]
+
+my (@TEST_COLLS);
 
 
 # The first testing task it so establish the specimen tables in the test database and select
@@ -72,6 +86,33 @@ subtest 'establish tables' => sub {
     
     $ET->fill_test_table('OCCURRENCE_DATA', "taxon_no = $TAXON_NO_2", 'test');
     $ET->fill_test_table('OCCURRENCE_MATRIX', "taxon_no = $TAXON_NO_2", 'test');
+    
+    # [Added by Claude under the guidance of Michael McClennen: the collection tables are in
+    # the test database too, because adding a specimen to a collection updates the
+    # collection's occurrence count. Three Permian collections are copied from the real
+    # tables, which are only read, along with the collections of the occurrences.]
+    
+    $ET->establish_test_tables('collection_data', 'test') ||
+	BAIL_OUT("could not establish test tables for 'collection_data'");
+    
+    my $real_matrix = original_table_name($TABLE{COLLECTION_MATRIX});
+    
+    @TEST_COLLS = $ET->dbh->selectcol_arrayref("
+		SELECT collection_no FROM $real_matrix WHERE early_age <= 299 and late_age >= 252
+		ORDER BY collection_no LIMIT 3")->@*;
+    
+    cmp_ok( scalar(@TEST_COLLS), '==', 3, "found three Permian collections" ) ||
+	BAIL_OUT("could not find the collections to copy");
+    
+    # The collections of the occurrences copied above are copied as well, so that the
+    # occurrences can be listed.
+    
+    my $coll_list = join(',', @TEST_COLLS);
+    my $coll_expr = "collection_no in ($coll_list) or collection_no in
+		(SELECT collection_no FROM $TABLE{OCCURRENCE_DATA})";
+    
+    $ET->fill_test_table('COLLECTION_DATA', $coll_expr, 'test');
+    $ET->fill_test_table('COLLECTION_MATRIX', $coll_expr, 'test');
     
     $ET->start_test_mode('specimen_data') || BAIL_OUT "could not select test specimen tables locally";
     $ET->start_test_mode('occurrence_data') || BAIL_OUT "could not select test occurrence tables locally";
@@ -157,6 +198,9 @@ subtest 'add simple' => sub {
     
     $T->set_cookie("session_id", "SESSION-AUTHORIZER");
     
+    # [Changed by Claude under the guidance of Michael McClennen: in this file, references to
+    # the labels of other records start with '&' instead of '@'.]
+    
     my $record1 = [
 	       { _label => 'a1',
 		 specimen_code => 'TEST SIMPLE 1',
@@ -168,12 +212,12 @@ subtest 'add simple' => sub {
 		 measurement_source => 'Direct',
 		 specelt_id => 'els:500' },
 	       { _label => 'm1',
-		 specimen_id => '@a1',
+		 specimen_id => '&a1',
 		 measurement_type => 'length',
 		 max => '1.5 mm',
 		 min => '1.2 mm' },
 	       { _label => 'm2',
-		 specimen_id => '@a1',
+		 specimen_id => '&a1',
 		 measurement_type => 'length',
 		 max => '1.0 mm',
 		 min => '1.0 mm' },
@@ -342,7 +386,7 @@ subtest 'request body' => sub {
 
     # Now verify that the proper number of records were actually inserted.
 
-    $ET->ok_count_records(4, 'SPECIMEN_DATA', '1', "three specimen records were inserted");
+    $ET->ok_record_count(4, 'SPECIMEN_DATA', '*', "three specimen records were inserted");
 };
 
 
@@ -373,7 +417,7 @@ subtest 'insert and delete' => sub {
 		   measurement_source => 'Direct',
 		   specelt_id => 'els:500' },
 		 { _label => 'm1',
-		   specimen_id => '@a1',
+		   specimen_id => '&a1',
 		   measurement_type => 'length',
 		   max => '2.5 mm',
 		   min => '2.2 mm' },
@@ -386,12 +430,12 @@ subtest 'insert and delete' => sub {
 		   measurement_source => 'Direct',
 		   specelt_id => 'els:500' },
 		 { _label => 'm2',
-		   specimen_id => '@a1',
+		   specimen_id => '&a1',
 		   measurement_type => 'length',
 		   max => '3.5 mm',
 		   min => '3.2 mm' },
 		 { _label => 'm3',
-		   specimen_id => '@a1',
+		   specimen_id => '&a1',
 		   measurement_type => 'length',
 		   max => '4.5 mm',
 		   min => '4.2 mm' }
@@ -440,7 +484,11 @@ subtest 'insert and delete' => sub {
 	
     # Check that the specimen matrix was properly updated to match the inserted records.
     
-    my (@matr) = $ET->fetch_records_by_key('SPECIMEN_MATRIX', @spec);
+    # [Changed by Claude under the guidance of Michael McClennen: fetch_records, with the
+    # specimen numbers from the identifiers.]
+    
+    my $spec_list = join(',', map { /(\d+)$/ ? $1 : () } @spec);
+    my (@matr) = $ET->fetch_records('SPECIMEN_MATRIX', "specimen_no in ($spec_list)");
     
     cmp_ok( @matr, '==', @spec, "matrix records found for each inserted specimen record" );
 
@@ -472,9 +520,9 @@ subtest 'insert and delete' => sub {
     
     cmp_ok(@m2, '==', 0, "all three measurements were deleted along with specimens");
     
-    $ET->ok_count_records($spec_count, 'SPECIMEN_DATA', 1, "insert and delete left same number of specimens");
-    $ET->ok_count_records($matr_count, 'SPECIMEN_MATRIX', 1, "insert and delete left same number of matrix rows");
-    $ET->ok_count_records($meas_count, 'MEASUREMENT_DATA', 1, "insert and delete left same number of measurements");
+    $ET->ok_record_count($spec_count, 'SPECIMEN_DATA', '*', "insert and delete left same number of specimens");
+    $ET->ok_record_count($matr_count, 'SPECIMEN_MATRIX', '*', "insert and delete left same number of matrix rows");
+    $ET->ok_record_count($meas_count, 'MEASUREMENT_DATA', '*', "insert and delete left same number of measurements");
     
 };
     
@@ -495,7 +543,7 @@ subtest 'update' => sub {
 		   measurement_source => 'Direct',
 		   specelt_id => 'els:500' },
 		 { _label => 'm1',
-		   specimen_id => '@a1',
+		   specimen_id => '&a1',
 		   measurement_type => 'length',
 		   max => '2.5 mm',
 		   min => '2.2 mm' },
@@ -508,12 +556,12 @@ subtest 'update' => sub {
 		   measurement_source => 'Direct',
 		   specelt_id => 'els:500' },
 		 { _label => 'm2',
-		   specimen_id => '@a1',
+		   specimen_id => '&a1',
 		   measurement_type => 'length',
 		   max => '3.5 mm',
 		   min => '3.2 mm' },
 		 { _label => 'm3',
-		   specimen_id => '@a1',
+		   specimen_id => '&a1',
 		   measurement_type => 'length',
 		   max => '4.5 mm',
 		   min => '4.2 mm' }
@@ -563,7 +611,10 @@ subtest 'insert and delete from collection' => sub {
     
     # First fetch a collection.
     
-    my ($coll1) = $T->fetch_records("/colls/list.json?interval=permian&limit=1", "fetched an arbitrary collection");
+    # [Changed by Claude under the guidance of Michael McClennen: the collection is one of
+    # those copied into the test tables.]
+    
+    my ($coll1) = { oid => "col:$TEST_COLLS[0]" };
     
     my $coll_id = $coll1->{oid};
 
@@ -687,7 +738,23 @@ subtest 'bad values' => sub {
     
     $T->ok_error_like(qr/E_BAD_RECORD/, "got 'E_BAD_RECORD' with nearly empty record");
     $T->cmp_ok_errors('==', 1, "got one error");
-
+    
+    # An item in a list that is not an object gets E_BAD_RECORD and a 400 response, and
+    # an empty object is skipped rather than processed as a record. [Added by Claude under
+    # the guidance of Michael McClennen]
+    
+    $T->send_records("/specs/addupdate.json", "add records",
+		     json => [ { _label => 'a1' }, 'not a record' ], { no_check => 1 });
+    
+    $T->ok_response_code('400', "an item that is not an object gets a 400 response");
+    $T->ok_error_like(qr/E_BAD_RECORD.*cannot be decoded/, "got 'E_BAD_RECORD' for it");
+    
+    $T->send_records("/specs/addupdate.json", "add records", json => [ { } ],
+		     { no_check => 1 });
+    
+    $T->ok_response_code('200', "a list with only an empty object gets a 200 response");
+    $T->cmp_ok_errors('==', 0, "the empty object was not processed as a record");
+    
     # Now send one that is clearly a specimen but has missing fields.
     
     $bad_insert = { _label => 'a1',
@@ -758,7 +825,7 @@ subtest 'bad values' => sub {
     
     $T->send_records("/specs/addupdate.json", "add records", json => $bad_insert,
 		     { no_check => 1 });
-    $T->ok_error_like(qr/(E_FORMAT|E_PARAM|E_EXTTYPE).*reference_id/, "flagged bad exttype");
+    $T->ok_error_like(qr/(E_FORMAT|E_PARAM|E_EXTTYPE|E_EXTID).*reference_id/, "flagged bad exttype");
     
     $bad_insert = { _label => 'a1',
 		    specimen_code => 'BAD 1',
@@ -767,7 +834,7 @@ subtest 'bad values' => sub {
     
     $T->send_records("/specs/addupdate.json", "add records", json => $bad_insert,
 		     { no_check => 1 });
-    $T->ok_error_like(qr/(E_FORMAT|E_PARAM|E_EXTTYPE).*collection_id/, "flagged bad exttype");
+    $T->ok_error_like(qr/(E_FORMAT|E_PARAM|E_EXTTYPE|E_EXTID).*collection_id/, "flagged bad exttype");
     
     $bad_insert = { _label => 'a1',
 		    specimen_code => 'BAD 1',
@@ -776,7 +843,7 @@ subtest 'bad values' => sub {
     
     $T->send_records("/specs/addupdate.json", "add records", json => $bad_insert,
 		     { no_check => 1 });
-    $T->ok_error_like(qr/(E_FORMAT|E_PARAM|E_EXTTYPE).*occurrence_id/, "flagged bad exttype");
+    $T->ok_error_like(qr/(E_FORMAT|E_PARAM|E_EXTTYPE|E_EXTID).*occurrence_id/, "flagged bad exttype");
     
     $bad_insert = { _label => 'a1',
 		    specimen_code => 'BAD 1',
@@ -785,7 +852,7 @@ subtest 'bad values' => sub {
     
     $T->send_records("/specs/addupdate.json", "add records", json => $bad_insert,
 		     { no_check => 1 });
-    $T->ok_error_like(qr/(E_FORMAT|E_PARAM|E_EXTTYPE).*specelt_id/, "flagged bad exttype");
+    $T->ok_error_like(qr/(E_FORMAT|E_PARAM|E_EXTTYPE|E_EXTID).*specelt_id/, "flagged bad exttype");
 
     # Now the same with misformatted values.
     
@@ -796,7 +863,7 @@ subtest 'bad values' => sub {
     
     $T->send_records("/specs/addupdate.json", "add records", json => $bad_insert,
 		     { no_check => 1 });
-    $T->ok_error_like(qr/(E_FORMAT|E_PARAM|E_EXTTYPE).*reference_id/, "flagged misformatted value");
+    $T->ok_error_like(qr/(E_FORMAT|E_PARAM|E_EXTTYPE|E_EXTID).*reference_id/, "flagged misformatted value");
     
     $bad_insert = { _label => 'a1',
 		    specimen_code => 'BAD 1',
@@ -805,7 +872,7 @@ subtest 'bad values' => sub {
     
     $T->send_records("/specs/addupdate.json", "add records", json => $bad_insert,
 		     { no_check => 1 });
-    $T->ok_error_like(qr/(E_FORMAT|E_PARAM|E_EXTTYPE).*collection_id/, "flagged misformatted value");
+    $T->ok_error_like(qr/(E_FORMAT|E_PARAM|E_EXTTYPE|E_EXTID).*collection_id/, "flagged misformatted value");
     
     $bad_insert = { _label => 'a1',
 		    specimen_code => 'BAD 1',
@@ -814,7 +881,7 @@ subtest 'bad values' => sub {
     
     $T->send_records("/specs/addupdate.json", "add records", json => $bad_insert,
 		     { no_check => 1 });
-    $T->ok_error_like(qr/(E_FORMAT|E_PARAM|E_EXTTYPE).*occurrence_id/, "flagged misformatted value");
+    $T->ok_error_like(qr/(E_FORMAT|E_PARAM|E_EXTTYPE|E_EXTID).*occurrence_id/, "flagged misformatted value");
     
     $bad_insert = { _label => 'a1',
 		    specimen_code => 'BAD 1',
@@ -823,7 +890,7 @@ subtest 'bad values' => sub {
     
     $T->send_records("/specs/addupdate.json", "add records", json => $bad_insert,
 		     { no_check => 1 });
-    $T->ok_error_like(qr/(E_FORMAT|E_PARAM|E_EXTTYPE).*specelt_id/, "flagged misformatted value");
+    $T->ok_error_like(qr/(E_FORMAT|E_PARAM|E_EXTTYPE|E_EXTID).*specelt_id/, "flagged misformatted value");
 
     # Now try bad values for the non-identifier parameters.
 
@@ -833,7 +900,7 @@ subtest 'bad values' => sub {
 
     # $T->send_records("/specs/addupdate.json", "add records", json => $bad_insert,
     # 		     { no_check => 1 });
-    # $T->ok_error_like(qr/(E_FORMAT|E_PARAM|E_EXTTYPE).*taxon_name/, "flagged misformatted value");
+    # $T->ok_error_like(qr/(E_FORMAT|E_PARAM|E_EXTTYPE|E_EXTID).*taxon_name/, "flagged misformatted value");
     
     
 };
@@ -845,8 +912,10 @@ subtest 'change occurrence' => sub {
 
     # First fetch a collection.
     
-    my ($coll2, $coll1) = $T->fetch_records("/colls/list.json?interval=permian&limit=2",
-					    "fetched an arbitrary collection");
+    # [Changed by Claude under the guidance of Michael McClennen: the collections are two of
+    # those copied into the test tables.]
+    
+    my ($coll2, $coll1) = map { { oid => "col:$_" } } @TEST_COLLS[1,2];
     
     my $coll_id = $coll1->{oid};
     
@@ -904,13 +973,38 @@ subtest 'change occurrence' => sub {
 
 # Check that other errors are reported properly.
 
+# [Changed by Claude under the guidance of Michael McClennen: this subtest was a placeholder.]
+
 subtest 'other errors' => sub {
-
-    pass('placeholder');
-
-    # check for /specs/update with no id
-    # check for bad ids
-    # check for 
+    
+    $T->set_cookie("session_id", "SESSION-AUTHORIZER");
+    
+    # A record sent to specs/update without a specimen identifier would be a new record,
+    # which this operation does not create.
+    
+    my ($m1) = $T->send_data_nocheck("/specs/update.json", "update with no id",
+				     json => [ { _label => 'u1', specimen_code => 'NO ID',
+						 taxon_id => $TID_2, reference_id => 'ref:5041' } ]);
+    
+    isnt( $T->get_response_code($m1), '200', "update with no id did not succeed" );
+    
+    $ET->ok_record_count(0, 'SPECIMEN_DATA', "specimen_id = 'NO ID'", "nothing was stored");
+    
+    # A specimen identifier that is not of the right form is rejected.
+    
+    my ($m2) = $T->send_data_nocheck("/specs/update.json", "update with a bad id",
+				     json => [ { specimen_id => 'abc', specimen_code => 'BAD ID' } ]);
+    
+    $T->ok_response_code($m2, '400', "update with a bad id gets 400");
+    $T->ok_error_like($m2, qr{specimen_id}, "the error names 'specimen_id'");
+    
+    # So is one of the wrong type.
+    
+    my ($m3) = $T->send_data_nocheck("/specs/update.json", "update with an id of the wrong type",
+				     json => [ { specimen_id => 'occ:1', specimen_code => 'BAD ID' } ]);
+    
+    $T->ok_response_code($m3, '400', "update with an id of the wrong type gets 400");
+    $T->ok_error_like($m3, qr{E_EXTID .*specimen_id}, "and E_EXTID");
 };
     
 
@@ -920,9 +1014,11 @@ subtest 'unknown taxon' => sub {
     
     my $record2 = { _label => 'a1',
     		    specimen_code => 'TEST.2',
-    		    taxon_name => 'Foo (baff) bazz',
+    		    # [Changed by Claude under the guidance of Michael McClennen: the subgenus is
+    		    # capitalized. 'Foo (baff) bazz' is rejected by the name parser.]
+    		    taxon_name => 'Foo (Baff) bazz',
     		    reference_id => 'ref:5041',
-    		    collection_id => 1003
+    		    collection_id => "col:$TEST_COLLS[0]"
     		  };
     
     my (@r2) = $T->send_records("/specs/addupdate.json?allow=UNKNOWN_TAXON", "add with unknown taxon",
@@ -933,7 +1029,234 @@ subtest 'unknown taxon' => sub {
 	like($r2[0]{oid}, qr{^spm:\d+$}, "added record has properly formatted oid") &&
 	    diag("New specimen oid: $r2[0]{oid}");
 	
-	is( $r2[0]{idn}, "Foo (baff) bazz", "added record has proper identified name" );
-	is( $r2[0]{cid}, 'col:1003' );
+	is( $r2[0]{idn}, "Foo (Baff) bazz", "added record has proper identified name" );
+	is( $r2[0]{cid}, "col:$TEST_COLLS[0]", "added record has the proper collection id" );
     }
 };
+
+
+# [Added by Claude under the guidance of Michael McClennen: the following four subtests.]
+
+# Return the number from an identifier such as 'spm:12'.
+
+sub id_no {
+    
+    my ($oid) = @_;
+    
+    return $oid && $oid =~ /(\d+)$/ ? $1 : 0;
+}
+
+
+# The operation specs/addupdate_measurements adds and updates measurements of existing
+# specimens. The parameter 'return' selects the updated measurements, all measurements of
+# each specimen with an updated one, or nothing. The numeric part of each value is stored in
+# the corresponding 'real_' column.
+
+subtest 'measurements endpoint' => sub {
+    
+    $T->set_cookie("session_id", "SESSION-AUTHORIZER");
+    
+    my ($spec) = $T->send_records("/specs/addupdate.json", "add a specimen to measure",
+				  json => [ { _label => 's1', specimen_code => 'TEST MEAS 1',
+					      taxon_id => $TID_2, reference_id => 'ref:5041' } ]);
+    
+    my $spec_id = $spec && $spec->{oid} || return;
+    
+    my (@r1) = $T->send_records("/specs/addupdate_measurements.json?return=updated",
+				"add a measurement",
+				json => [ { _label => 'w1', specimen_id => $spec_id,
+					    measurement_type => 'width', average => '2.5 mm',
+					    min => '.5', max => '12.75 mm' } ]);
+    
+    cmp_ok( scalar(@r1), '==', 1, "one measurement was returned" ) || return;
+    
+    is( $r1[0]{sid}, $spec_id, "it belongs to the specimen" );
+    is( $r1[0]{mva}, '2.5 mm', "it has the average as given" );
+    is( $r1[0]{rlb}, 'w1', "it has its label" );
+    
+    my $meas_no = id_no($r1[0]{oid});
+    
+    my ($m) = $ET->fetch_records('MEASUREMENT_DATA', "measurement_no = $meas_no");
+    
+    is( $m && $m->{real_average} + 0, 2.5, "real_average is the number from the average" );
+    is( $m && $m->{real_min} + 0, 0.5, "real_min is the number from '.5'" );
+    is( $m && $m->{real_max} + 0, 12.75, "real_max is the number from the max" );
+    
+    # A second measurement with return=specimen brings back both measurements.
+    
+    my (@r2) = $T->send_records("/specs/addupdate_measurements.json?return=specimen",
+				"add a second measurement",
+				json => [ { specimen_id => $spec_id, measurement_type => 'length',
+					    average => '4 mm' } ]);
+    
+    cmp_ok( scalar(@r2), '==', 2, "both measurements of the specimen were returned" );
+    
+    # An update by measurement_id changes only that measurement.
+    
+    my (@r3) = $T->send_records("/specs/addupdate_measurements.json?return=updated",
+				"update a measurement",
+				json => [ { measurement_id => $r1[0]{oid}, average => '3.0 mm' } ]);
+    
+    is( $r3[0] && $r3[0]{mva}, '3.0 mm', "the measurement was updated" );
+    is( $r3[0] && $r3[0]{mvu}, '12.75 mm', "and its other values were kept" );
+    
+    ($m) = $ET->fetch_records('MEASUREMENT_DATA', "measurement_no = $meas_no");
+    
+    is( $m && $m->{real_average} + 0, 3, "real_average was updated" );
+    
+    # Without 'return', only the updated measurements are returned.
+    
+    my (@r5) = $T->send_records("/specs/addupdate_measurements.json", "add with the default return",
+				json => [ { specimen_id => $spec_id, measurement_type => 'length',
+					    average => '6 mm' } ]);
+    
+    cmp_ok( scalar(@r5), '==', 1, "by default only the new measurement was returned" );
+    
+    # With return=none, nothing is returned.
+    
+    my ($m4) = $T->send_data("/specs/addupdate_measurements.json?return=none",
+			     "add a measurement and return nothing",
+			     json => [ { specimen_id => $spec_id, measurement_type => 'height',
+					 average => '1 mm' } ]);
+    
+    $T->ok_response_code($m4, '200', "the request succeeded");
+    $T->ok_no_records($m4, "and nothing was returned");
+    
+    $ET->ok_record_count(4, 'MEASUREMENT_DATA', "specimen_no = " . id_no($spec_id),
+			 "the specimen has four measurements");
+};
+
+
+# A measurement with no specimen identifier, following a specimen in the same request,
+# belongs to that specimen.
+
+subtest 'measurement follows specimen' => sub {
+    
+    $T->set_cookie("session_id", "SESSION-AUTHORIZER");
+    
+    my (@r) = $T->send_records("/specs/addupdate.json", "add a specimen and a measurement",
+			       json => [ { _label => 's2', specimen_code => 'TEST FOLLOW 1',
+					   taxon_id => $TID_2, reference_id => 'ref:5041' },
+					 { _label => 'f1', measurement_type => 'length',
+					   max => '4 mm' } ]);
+    
+    my ($spec) = grep { $_->{oid} && $_->{oid} =~ /^spm/ } @r;
+    my ($meas) = grep { $_->{oid} && $_->{oid} =~ /^mea/ } @r;
+    
+    ok( $spec && $meas, "a specimen and a measurement were added" ) || return;
+    
+    is( $meas->{sid}, $spec->{oid}, "the measurement belongs to the specimen" );
+};
+
+
+# Only the owner of a specimen may delete it, and nobody may without logging in. Several
+# specimens may be deleted at once, and deleting one that does not exist is an error.
+
+subtest 'delete permissions and lists' => sub {
+    
+    $T->set_cookie("session_id", "SESSION-AUTHORIZER");
+    
+    my (@r) = $T->send_records("/specs/addupdate.json", "add two specimens",
+			       json => [ map { { _label => "d$_", specimen_code => "TEST DEL $_",
+						 taxon_id => $TID_2, reference_id => 'ref:5041' } }
+					 1..2 ]);
+    
+    cmp_ok( scalar(@r), '==', 2, "two specimens were added" ) || return;
+    
+    my $list = join(',', map { $_->{oid} } @r);
+    my $nos = join(',', map { id_no($_->{oid}) } @r);
+    
+    $T->set_cookie("session_id", "SESSION-OTHER");
+    
+    my ($m1) = $T->fetch_nocheck("/specs/delete.json?specimen_id=$r[0]{oid}",
+				 "delete by somebody else");
+    
+    $T->ok_response_code($m1, '400', "a delete by somebody else gets 400");
+    $T->ok_error_like($m1, qr{E_PERM}, "and E_PERMISSION");
+    
+    $T->set_cookie("session_id", "");
+    
+    my ($m2) = $T->fetch_nocheck("/specs/delete.json?specimen_id=$r[0]{oid}",
+				 "delete without logging in");
+    
+    $T->ok_response_code($m2, '401', "a delete without logging in gets 401");
+    
+    $ET->ok_record_count(2, 'SPECIMEN_DATA', "specimen_no in ($nos)", "neither was deleted");
+    
+    $T->set_cookie("session_id", "SESSION-AUTHORIZER");
+    
+    my (@d) = $T->fetch_records("/specs/delete.json?specimen_id=$list", "delete both in the URL");
+    
+    cmp_ok( scalar(@d), '==', 2, "both deletions were reported" );
+    
+    $ET->ok_record_count(0, 'SPECIMEN_DATA', "specimen_no in ($nos)", "both were deleted");
+    $ET->ok_record_count(0, 'SPECIMEN_MATRIX', "specimen_no in ($nos)",
+			 "and their matrix rows");
+    
+    # The DELETE method is accepted as well.
+    
+    my ($r3) = $T->send_records("/specs/addupdate.json", "add a specimen to delete",
+				json => [ { specimen_code => 'TEST DEL 3', taxon_id => $TID_2,
+					    reference_id => 'ref:5041' } ]);
+    
+    my $no3 = id_no($r3 && $r3->{oid});
+    
+    $T->server_request('delete', "/specs/delete.json?specimen_id=spm:$no3",
+		       "delete with method DELETE");
+    
+    $ET->ok_record_count(0, 'SPECIMEN_DATA', "specimen_no = $no3",
+			 "the specimen was deleted with method DELETE");
+    
+    my ($m3) = $T->fetch_nocheck("/specs/delete.json?specimen_id=spm:99999999",
+				 "delete a specimen that does not exist");
+    
+    $T->ok_response_code($m3, '400', "deleting a specimen that does not exist gets 400");
+    $T->ok_error_like($m3, qr{E_NOT_FOUND}, "and E_NOT_FOUND");
+};
+
+
+# A specimen is identified by taxon_id, by taxon_name, or by occurrence_id. One with none of
+# these, or with a name that is not in the database and no collection, is rejected.
+
+subtest 'identification' => sub {
+    
+    $T->set_cookie("session_id", "SESSION-AUTHORIZER");
+    
+    my ($occurrence_no) = $ET->dbh->selectrow_array("
+		SELECT occurrence_no FROM $TABLE{OCCURRENCE_DATA} LIMIT 1");
+    
+    ok( $occurrence_no, "found an occurrence in the test table" ) || return;
+    
+    my ($r1) = $T->send_records("/specs/addupdate.json", "add a specimen of an occurrence",
+				json => [ { specimen_code => 'TEST OCC 1', reference_id => 'ref:5041',
+					    occurrence_id => "occ:$occurrence_no" } ]);
+    
+    is( $r1 && $r1->{qid}, "occ:$occurrence_no", "the specimen belongs to the occurrence" );
+    
+    my ($m2) = $T->send_data_nocheck("/specs/addupdate.json", "add with no identification",
+				     json => [ { specimen_code => 'TEST NO IDENT',
+						 reference_id => 'ref:5041' } ]);
+    
+    $T->ok_response_code($m2, '400', "a specimen with no identification gets 400");
+    $T->ok_error_like($m2, qr{E_MISSING_IDENTIFICATION}, "and E_MISSING_IDENTIFICATION");
+    
+    my ($m3) = $T->send_data_nocheck("/specs/addupdate.json", "add with an unknown name",
+				     json => [ { specimen_code => 'TEST UNKNOWN NAME',
+						 taxon_name => 'Nosuchgenus nosuchspecies',
+						 reference_id => 'ref:5041' } ]);
+    
+    $T->ok_response_code($m3, '400', "an unknown name with no collection gets 400");
+    $T->ok_error_like($m3, qr{E_UNREGISTERED_TAXON}, "and E_UNREGISTERED_TAXON");
+    
+    $ET->ok_record_count(0, 'SPECIMEN_DATA', "specimen_id in ('TEST NO IDENT', 'TEST UNKNOWN NAME')",
+			 "neither was stored");
+};
+
+
+# Switch the test tables back to the real ones when this file is done, so that later
+# test files are not affected. [Added by Claude under the guidance of Michael
+# McClennen]
+
+END {
+    $ET->release_module_tables($T) if $ET && $T;
+}

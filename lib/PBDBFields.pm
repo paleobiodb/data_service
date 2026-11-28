@@ -28,7 +28,9 @@ our %COMMON_FIELD_SPECIAL = ( authorizer_no => 'auth_authorizer',
 			      owner_lock => 'own_lock' );
 
 our %FOREIGN_KEY_TABLE = ( taxon_no => 'AUTHORITY_DATA',
-			   resource_no => 'REFERENCE_DATA',
+			   # [Removed by Claude under the guidance of Michael McClennen: the entry
+			   # resource_no => 'REFERENCE_DATA'. No table has a column resource_no, and
+			   # REFERENCE_DATA was not the right table for it.]
 			   collection_no => 'COLLECTION_DATA',
 			   occurrence_no => 'OCCURRENCE_DATA',
 			   specimen_no => 'SPECIMEN_DATA',
@@ -37,8 +39,9 @@ our %FOREIGN_KEY_TABLE = ( taxon_no => 'AUTHORITY_DATA',
 			   reid_no => 'REID_DATA',
 			   opinion_no => 'OPINION_DATA',
 			   interval_no => 'INTERVAL_DATA',
-			   timescale_no => 'TIMESCALE_DATA',
-			   bound_no => 'TIMESCALE_BOUNDS',
+			   # [Removed by Claude under the guidance of Michael McClennen: the entries
+			   # for timescale_no and bound_no, whose tables TIMESCALE_DATA and
+			   # TIMESCALE_BOUNDS are no longer defined.]
 			   eduresource_no => 'RESOURCE_QUEUE',
 			   person_no => 'WING_USERS',
 			   authorizer_no => 'WING_USERS',
@@ -49,7 +52,7 @@ our %FOREIGN_KEY_COL = ( authorizer_no => 'person_no',
 			 enterer_no => 'person_no',
 			 modifier_no => 'person_no' );
 
-our %COMMON_FIELD_IDTYPE = ( taxon_no => 'TID',
+our %COMMON_FIELD_IDTYPE = ( taxon_no => 'VAR',   # Changed by Michael McClennen from 'TID'
 			     orig_no => 'TXN',
 			     reference_no => 'REF',
 			     collection_no => 'COL',
@@ -61,7 +64,8 @@ our %COMMON_FIELD_IDTYPE = ( taxon_no => 'TID',
 			     opinion_no => 'OPN',
 			     interval_no => 'INT',
 			     timescale_no => 'TSC',
-			     bound_no => 'BND',
+			     # [Removed by Claude under the guidance of Michael McClennen: the entry
+			     # for bound_no, whose identifier type BND was removed.]
 			     eduresource_no => 'EDR',
 			     person_no => 'PRS',
 			     authorizer_no => 'PRS',

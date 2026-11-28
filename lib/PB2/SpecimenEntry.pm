@@ -86,57 +86,67 @@ sub initialize {
     
     # Rulesets for entering and updating data.
     
+    # [Changed by Claude under the guidance of Michael McClennen: these rules allow empty
+    # values, so that the empty string or null in a request body reaches the data entry
+    # code under the field's own name. parse_body_records used to fill in empty values
+    # itself, under the name they were given by, and dropped null values.]
+    
     $ds->define_ruleset('1.2:specs:basic_entry' =>
 	">>Any body record that does not specify a specimen identifier will be interpreted as a",
 	"new specimen record. Any body record that does specify a specimen identifier but",
 	"neither a measurement type nor a measurement id will be interpreted as an update specimen",
 	"record.",
-	{ optional => 'specimen_id', valid => VALID_IDENTIFIER('SPM') },
+	{ optional => 'specimen_id', allow_empty => 1, valid => VALID_IDENTIFIER('SPM') },
 	    "The identifier of the specimen to be updated. If empty,",
 	    "a new specimen record will be created.",
-	{ optional => '_label', valid => ANY_VALUE },
+	{ optional => '_label', allow_empty => 1, valid => ANY_VALUE },
 	    "You may provide a value for this attribute in any record",
 	    "submitted for entry or update. This label will be included with",
 	    "any errors or warnings generated from this record.",
 	    "You may specify any string, but if you submit multiple records in",
 	    "one call each record should have a unique value.",
-	{ optional => '_operation', valid => '1.2:common:entry_ops' },
+	{ optional => '_operation', allow_empty => 1, valid => '1.2:common:entry_ops' },
 	    "This field is optional. You can use it to indicate the",
 	    "operation to be performed on this record. Values include:",
-	{ optional => 'collection_id', valid => VALID_IDENTIFIER('COL'), alias => 'cid' },
+	{ optional => 'collection_id', allow_empty => 1, valid => VALID_IDENTIFIER('COL'), alias => 'cid' },
 	    "The identifier of an existing collection record with which the specimen",
 	    "will be associated.",
-	{ optional => 'occurrence_id', valid => VALID_IDENTIFIER('OCC'), alias => 'qid', },
+	{ optional => 'occurrence_id', allow_empty => 1, valid => VALID_IDENTIFIER('OCC'), alias => 'qid', },
 	    "The identifier of an existing occurrence record with which the specimen ",
 	    "will be associated.",
-	{ optional => 'specimen_code', valid => ANY_VALUE, alias => 'smi' },
+	{ optional => 'specimen_code', allow_empty => 1, valid => ANY_VALUE, alias => 'smi' },
 	    "The specimen code or identifier as assigned by its holding institution.",
-	{ optional => 'taxon_name', valid => ANY_VALUE, alias => 'idn' },
+	{ optional => 'taxon_name', allow_empty => 1, valid => ANY_VALUE, alias => 'idn' },
 	    "The name of the taxon to which this specimen is identified.",
 	    "You must either specify this OR B<C<taxon_id>>.",
-	{ optional => 'taxon_id', valid => VALID_IDENTIFIER('TXN'), alias => 'iid', },
+	{ optional => 'taxon_id', allow_empty => 1, valid => VALID_IDENTIFIER('TXN'), alias => 'iid', },
 	    "The identifier of the taxon to which this specimen is identified.",
 	    "You must either specify this OR B<C<taxon_name>>.",
 	{ at_most_one => [ 'taxon_name', 'taxon_id' ] },
-	{ optional => 'reference_id', valid => VALID_IDENTIFIER('REF'), alias => 'rid' },
+	{ optional => 'reference_id', allow_empty => 1, valid => VALID_IDENTIFIER('REF'), alias => 'rid' },
 	    "The identifier of the reference with which this specimen is identified.",
-	{ optional => 'specelt_id', valid => VALID_IDENTIFIER('ELS'), alias => 'els' },
+	{ optional => 'specelt_id', allow_empty => 1, valid => VALID_IDENTIFIER('ELS'), alias => 'els' },
 	    "The identifier of the specimen element that most closely describes this specimen.");
+    
+    # [Changed by Claude under the guidance of Michael McClennen: these rules allow empty
+    # values, so that the empty string or null in a request body reaches the data entry
+    # code under the field's own name. parse_body_records used to fill in empty values
+    # itself, under the name they were given by, and dropped null values.]
     
     $ds->define_ruleset('1.2:specs:measurement_entry' =>
 	">>Any body record that specifies a specimen identifier and a measurement type but not a",
 	"measurement identifier will be interpreted as a new measurement record. Any body record that",
 	"specifies a measurement identifier will be interpreted as an update measurement record.",
-	{ optional => '_label', valid => ANY_VALUE },
+	{ optional => '_label', allow_empty => 1, valid => ANY_VALUE },
 	    "You may provide a value for this attribute in any record",
 	    "submitted for entry or update. This allows the data service",
 	    "to accurately indicate which records generated errors or warnings.",
 	    "You may specify any string, but if you submit multiple records in",
 	    "one call each record should have a unique value.",
-	{ optional => 'measurement_id', valid => VALID_IDENTIFIER('MEA') },
+	{ optional => 'measurement_id', allow_empty => 1, valid => VALID_IDENTIFIER('MEA') },
 	    "The identifier of the measurement to be updated. If empty,",
 	    "a new measurement record will be created.",
-	{ optional => 'specimen_id', valid => VALID_IDENTIFIER('SPM') },
+	{ optional => 'specimen_id', allow_empty => 1, valid => VALID_IDENTIFIER('SPM') },
 	    "The identifier of the specimen with which this measurement",
 	    "is to be associated. If empty, it will be associated with the",
 	    "most recent specimen record processed during this operation.");
@@ -246,9 +256,14 @@ sub update_specimens {
     # Then decode the body, and extract input records from it. If an error occured, return an
     # HTTP 400 result. For now, we will look for the global parameters under the key 'all'.
     
-    my (@records) = $request->unpack_input_records($main_params,
-						   ['1.2:specs:measurement_entry', 'measurement_id', 'measurement_type'],
-						   ['1.2:specs:basic_entry', 'specimen_id', 'DEFAULT']);
+    # [Changed by Claude under the guidance of Michael McClennen: parse_body_records,
+    # which replaced unpack_input_records. A record with any of the measurement keys is
+    # validated as a measurement, and any other record as a specimen.]
+    
+    my (@records) = $request->parse_body_records($main_params,
+			['MEASUREMENT_DATA', '1.2:specs:measurement_entry',
+			 'measurement_id', 'measurement_no', 'measurement_type'],
+			'1.2:specs:basic_entry');
     
     # If any errors were found in the parameters, stop now and return an HTTP 400 response.
     
@@ -263,24 +278,40 @@ sub update_specimens {
     
     # Now go through the records and handle each one in turn. This will check every record and
     # queue them up for insertion and/or updating.
-
+    # 
+    # [Changed by Claude under the guidance of Michael McClennen: the operation
+    # specs/update only updates existing records, so a record without an identifier gets
+    # an error instead of being inserted. This depended on the CREATE allowance, which
+    # EditTransaction no longer checks. A record with an '_operation' is still handled by
+    # process_record.]
+    
+    my $method = ($arg && $arg eq 'add') ? 'process_record' : 'update_record';
+    
     foreach my $r (@records)
     {
+	my $record_method = $r->{_operation} ? 'process_record' : $method;
+	
 	if ( exists $r->{measurement_type} || exists $r->{measurement_no} || exists $r->{measurement_id} )
 	{
-	    $edt->process_record('MEASUREMENT_DATA', $r);
+	    $edt->$record_method('MEASUREMENT_DATA', $r);
 	}
 	
 	elsif ( exists $r->{specimen_code} || exists $r->{specimen_no} || exists $r->{specimen_id} ||
 		exists $r->{taxon_id} || exists $r->{taxon_name} || exists $r->{occurrence_id} ||
 	        exists $r->{collection_id} )
 	{
-	    $edt->process_record('SPECIMEN_DATA', $r);
+	    $edt->$record_method('SPECIMEN_DATA', $r);
 	}
 
+	# [Changed by Claude under the guidance of Michael McClennen: a record that is
+	# neither a specimen nor a measurement is skipped with an error, as bad_record did
+	# before it was removed. An error found by the ruleset is kept.]
+	
 	else
 	{
-	    $edt->bad_record('SPECIMEN_DATA', $r);
+	    $r->{_errwarn} ||= ['E_BAD_RECORD', "could not determine whether this " .
+				"record is a specimen or a measurement"];
+	    $edt->skip_record('SPECIMEN_DATA', $r);
 	}
     }
     
@@ -299,7 +330,10 @@ sub update_specimens {
     # nonetheless, these should be reported. In this case, the transaction will have automatically
     # been rolled back.
     
-    if ( $edt->errors )
+    # [Changed by Claude under the guidance of Michael McClennen: fatals, not errors,
+    # which also counts errors demoted by PROCEED, NOT_FOUND, or NOT_PERMITTED.]
+    
+    if ( $edt->fatals )
     {
     	$request->collect_edt_errors($edt);
 	
@@ -432,7 +466,10 @@ sub delete_specimens {
     
     else
     {
-	@records = $request->unpack_input_records($main_params, '1.2:specs:addupdate_body', 'specimen_id');
+	# [Changed by Claude under the guidance of Michael McClennen: parse_body_records,
+	# which replaced unpack_input_records.]
+	
+	@records = $request->parse_body_records($main_params, '1.2:specs:addupdate_body');
     }
 
     # If any errors were found in the parameters, stop now and return an HTTP 400 response.
@@ -468,7 +505,10 @@ sub delete_specimens {
     # nonetheless, these should be reported. In this case, the transaction will have automatically
     # been rolled back.
     
-    if ( $edt->errors )
+    # [Changed by Claude under the guidance of Michael McClennen: fatals, not errors,
+    # which also counts errors demoted by PROCEED, NOT_FOUND, or NOT_PERMITTED.]
+    
+    if ( $edt->fatals )
     {
     	$request->collect_edt_errors($edt);
 	
@@ -519,7 +559,11 @@ sub update_measurements {
     # Then decode the body, and extract input records from it. If an error occured, return an
     # HTTP 400 result. For now, we will look for the global parameters under the key 'all'.
     
-    my (@records) = $request->unpack_input_records($main_params, '1.2:specs:addupdate_measurements_body', 'measurement_id');
+    # [Changed by Claude under the guidance of Michael McClennen: parse_body_records,
+    # which replaced unpack_input_records.]
+    
+    my (@records) = $request->parse_body_records($main_params,
+						 '1.2:specs:addupdate_measurements_body');
     
     # If any errors were found in the parameters, stop now and return an HTTP 400 response.
     
@@ -555,7 +599,10 @@ sub update_measurements {
     # nonetheless, these should be reported. In this case, the transaction will have automatically
     # been rolled back.
     
-    if ( $edt->errors )
+    # [Changed by Claude under the guidance of Michael McClennen: fatals, not errors,
+    # which also counts errors demoted by PROCEED, NOT_FOUND, or NOT_PERMITTED.]
+    
+    if ( $edt->fatals )
     {
     	$request->collect_edt_errors($edt);
 	
@@ -572,14 +619,21 @@ sub update_measurements {
 
     # Otherwise, we're good to go.
 
+    # [Changed by Claude under the guidance of Michael McClennen: the records are returned
+    # with list_result. They were fetched, but the result was discarded, so nothing was
+    # returned. The default for 'return' is 'updated', as documented; it was 'specimen'.
+    # With 'none', nothing is returned. The labels are those of the measurement table.]
+    
     else
     {
-	my $return_what = $request->clean_param('return') || 'specimen';
+	my $return_what = $request->clean_param('return') || 'updated';
 	my $id_string = '';
+	
+	return if $return_what eq 'none';
 	
 	$id_string = join(',', $edt->inserted_keys, $edt->updated_keys);
 	
-	if ( $return_what eq 'specimen' )
+	if ( $return_what eq 'specimen' && $id_string )
 	{
 	    my $sql = "SELECT distinct specimen_no FROM $TABLE{MEASUREMENT_DATA}
 		WHERE measurement_no in ($id_string)";
@@ -591,7 +645,12 @@ sub update_measurements {
 	    $id_string = ref $result eq 'ARRAY' ? join(',', @$result) : '';
 	}
 	
-	$request->list_updated_measurements($dbh, $return_what, $id_string, $edt->key_labels) if $id_string;
+	my $labels = $edt->key_labels('MEASUREMENT_DATA');
+	
+	my @results = $request->list_updated_measurements($dbh, $return_what, $id_string,
+							  $labels) if $id_string;
+	
+	$request->list_result(\@results);
     }
 }
 
@@ -650,17 +709,17 @@ sub list_updated_measurements {
     
     return () unless ref $results eq 'ARRAY' && @$results;
     
-    if ( ref $label_ref eq 'HASH' )
+    # [Changed by Claude under the guidance of Michael McClennen: the output of each
+    # record is selected whether or not there are any labels.]
+    
+    foreach my $r ( @$results )
     {
-	foreach my $r ( @$results )
+	if ( ref $label_ref eq 'HASH' && (my $keyval = $r->{measurement_no}) )
 	{
-	    if ( my $keyval = $r->{measurement_no} )
-	    {
-		$r->{_label} = $label_ref->{$keyval} if $label_ref->{$keyval};
-	    }
-
-	    $request->select_record_output($r, '1.2:measure:basic');
+	    $r->{_label} = $label_ref->{$keyval} if $label_ref->{$keyval};
 	}
+	
+	$request->select_record_output($r, '1.2:measure:basic');
     }
     
     return @$results;

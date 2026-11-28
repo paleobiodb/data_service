@@ -10,7 +10,7 @@ package EditTransaction::Execution;
 
 use strict;
 
-use TableDefs qw(%TABLE);
+use TableDefs qw(%TABLE);  # [Changed by Claude under the guidance of Michael McClennen: get_table_property is now called as a method]
 use Switch::Plain;
 use Carp qw(carp croak);
 use Fcntl qw(:flock SEEK_END);
@@ -32,13 +32,23 @@ sub execute_action_list {
     
     local ($_);
     
-    # Iterate through the action list, starting after the last completed action.
+    # If the action list is already being executed, return. This happens when an action is
+    # added while another is executing, for example by 'add_child_action' called from
+    # 'before_action' or 'after_action'. The loop below will reach the new action.
+    # [Changed by Claude under the guidance of Michael McClennen]
+    
+    return if $edt->{executing_action_list};
+    
+    local $edt->{executing_action_list} = 1;
+    
+    # Iterate through the action list, starting after the last completed action. The length of
+    # the list is checked on each iteration, so that actions added during execution are also
+    # executed. [Changed by Claude under the guidance of Michael McClennen]
     
     my $start_index = $edt->{completed_count};
-    my $end_index = $edt->{action_list}->$#*;
     
   ACTION:
-    foreach my $i ( $start_index .. $end_index )
+    for ( my $i = $start_index; $i < scalar($edt->{action_list}->@*); $i++ )
     {
 	my $action = $edt->{action_list}[$i];
 	
@@ -93,16 +103,25 @@ sub execute_action_list {
 		$edt->pre_execution_check($action) && $edt->execute_delete($action);
 	    }
 	    
-	    case 'delete_cleanup' : {
-		$edt->pre_execution_check($action) && $edt->execute_delete_cleanup($action);
-	    }
+# [delete_cleanup commented out by Claude under the guidance of Michael McClennen]
+# 	    case 'delete_cleanup' : {
+# 		$edt->pre_execution_check($action) && $edt->execute_delete_cleanup($action);
+# 	    }
 	    
 	    case 'other': {
 		$edt->pre_execution_check($action) && $edt->execute_other($action);
 	    }
 	    
+	    case 'sql': {
+		$edt->execute_sql($action);  # [Changed by Claude under the guidance of Michael McClennen]
+	    }
+	    
 	    case 'null': {
-		# do nothing
+		# A null action does nothing to the database, but it is marked as executed
+		# and counted. [Changed by Claude under the guidance of Michael McClennen]
+		
+		$action->set_status('executed');
+		$edt->{exec_count}++;
 	    }
 	    
 	  default: {
@@ -110,15 +129,17 @@ sub execute_action_list {
 		$edt->error_line("execute_action_list: bad operation '$_'");
 	    }
 	}
+	
+	# If the action failed, check that the database transaction is still active. A
+	# deadlock, for example, causes the database to roll back the entire transaction,
+	# not just the statement that failed. [Added by Claude under the guidance of Michael
+	# McClennen]
+	
+	if ( $action->status eq 'failed' && $edt->{transaction} eq 'active' )
+	{
+	    $edt->_check_transaction_intact;
+	}
     }
-    
-    # # If this is the completion of the EditTransaction and no fatal errors have occurred, execute
-    # # any pending operations.
-    
-    # if ( $arg eq 'FINAL' && $edt->can_proceed )
-    # {
-    # 	$edt->_cleanup_pending_actions;
-    # }
     
     # Update the count of completed actions. If this routine is called again, it will skip
     # over everything on the list as of now.
@@ -136,23 +157,105 @@ sub execute_action_list {
 }
 
 
-# _cleanup_pending_actions ( )
-#
-# If there are any pending deletes, execute them now.
+# _check_transaction_intact ( )
+# 
+# Add an error condition to the transaction if the database transaction is no longer
+# active, which means that the database has rolled it back. The condition is attached to
+# the transaction itself rather than to an action, so it cannot be demoted by PROCEED.
+# This stops the remaining actions from being executed, and causes the transaction to
+# fail. Otherwise, the remaining statements would run in a new database transaction,
+# which would be committed without the ones that were rolled back.
+# 
+# This check is made only after an action fails, and before cleanup_action is called for
+# it, since a statement executed by cleanup_action would start a new transaction. Every
+# statement executed by EditTransaction itself causes its action to fail if it throws an
+# exception, so a rollback by the database is always detected if it happens during one
+# of those statements. The limitation is that it is not detected if it happens during a
+# statement executed by subclass or client code which catches the exception and ignores
+# it, or adds only a warning. This includes statements executed by 'before_action',
+# 'after_action', 'finalize_transaction', and the methods called by 'table_action', and
+# statements executed through the database handle between actions. In that case, the remaining
+# statements are committed without the ones that were rolled back, whether or not
+# PROCEED is allowed. Code that catches such an exception should add an error condition
+# instead, which causes the action or the transaction to fail.
+# 
+# Added by Claude under the guidance of Michael McClennen.
 
-sub _cleanup_pending_actions {
-
+sub _check_transaction_intact {
+    
     my ($edt) = @_;
-
-    if ( $edt->{pending_deletes} && $edt->{pending_deletes}->@* )
+    
+    # Once the rollback has been detected, it is not checked or reported again. [Added by
+    # Claude under the guidance of Michael McClennen]
+    
+    return if $edt->{db_rolled_back};
+    
+    my ($in_transaction) = eval { $edt->dbh->selectrow_array('SELECT @@in_transaction') };
+    
+    unless ( $in_transaction )
     {
-	my $delete_action = pop $edt->{pending_deletes}->@*;
-	$delete_action->_coalesce($edt->{pending_deletes});
-	
-	delete $edt->{pending_deletes};
-	$edt->{current_action} = $delete_action;
-	
-	$edt->_execute_delete($delete_action);
+	$edt->add_condition('main', 'E_EXECUTE', "the database rolled back the transaction");
+	$edt->{db_rolled_back} = 1;
+    }
+}
+
+
+# _fetch_old_linkvalues ( action, table_specifier )
+# 
+# Fetch the link value(s) of the existing record(s) selected by the specified action, and
+# store any that differ from the action's new link value. If they cannot be fetched, store
+# nothing, because the action itself will report the problem.
+# 
+# Added by Claude under the guidance of Michael McClennen.
+
+sub _fetch_old_linkvalues {
+    
+    my ($edt, $action, $table_specifier) = @_;
+    
+    my $key_expr = $action->keyexpr;
+    my $link_col = $action->{linkcol};
+    
+    return unless $key_expr && $key_expr ne '0' && $link_col;
+    
+    my $quoted_table = $edt->quoted_table_name($table_specifier);
+    
+    my $sql = "SELECT distinct $link_col FROM $quoted_table WHERE $key_expr";
+    
+    $edt->debug_line("$sql\n") if $edt->debug_mode;
+    
+    my $old_values = eval { $edt->dbh->selectcol_arrayref($sql) } || return;
+    
+    my %new = map { $_ => 1 } $action->linkvalues;
+    
+    $action->set_old_linkvalues(grep { defined $_ && ! $new{$_} } @$old_values);
+}
+
+
+# _authorize_move ( action, table_specifier )
+# 
+# Add an error condition to the specified action, which moves a record in a subordinate
+# table to a different superior record, unless moving records in this table is allowed.
+# 
+# Added by Claude under the guidance of Michael McClennen.
+
+sub _authorize_move {
+    
+    my ($edt, $action, $table_specifier) = @_;
+    
+    my $tableinfo = $edt->table_info_ref($table_specifier);
+    my $can_move = $tableinfo && $tableinfo->{CAN_MOVE};
+    
+    my $permission = $can_move && $can_move !~ /^none$/i ?
+	$edt->check_table_permission($table_specifier, 'move') : 'none';
+    
+    if ( ref $permission eq 'ARRAY' )
+    {
+	$edt->add_condition($action, $permission->@*);
+    }
+    
+    elsif ( ! $permission || $permission eq 'none' )
+    {
+	$edt->add_condition($action, 'E_PERMISSION', 'move');
     }
 }
 
@@ -168,14 +271,23 @@ sub pre_execution_check {
     
     my ($edt, $action, $operation, $table_specifier) = @_;
     
-    # If the authorization step has not been completed, do so now.
+    # If the operation and table are not given, take them from the action.
+    # [Changed by Claude under the guidance of Michael McClennen]
+    
+    $operation ||= $action->operation;
+    $table_specifier ||= $action->table;
+    
+    # If the authorization step has not been completed, do so now. The resulting permission is
+    # read from the action afterward, because the return value of 'authorize_against_table'
+    # is a list in some cases. [Changed by Claude under the guidance of Michael McClennen]
     
     my $permission = $action->permission;
     
     if ( ! $permission || $permission eq 'PENDING' )
     {
-	$permission = $edt->authorize_against_table($action, $operation, $table_specifier,
-						    'FINAL');
+	$edt->authorize_against_table($action, $operation, $table_specifier, 'FINAL');
+	
+	$permission = $action->permission;
     }
     
     # If we don't have a valid permission by this point (including 'none'), something went wrong.
@@ -217,9 +329,44 @@ sub pre_execution_check {
 	}
     }
     
+    # If this is an update or replace on a subordinate table that gives a link value,
+    # record the link value(s) of the existing record, so that 'auth_keys' can report
+    # the superior record it is being moved from. This is done just before the action is
+    # executed, so that it reflects any earlier actions in the transaction. [Added by
+    # Claude under the guidance of Michael McClennen]
+    
+    if ( $operation =~ /^update|^replace/ && $action->linkvalues )
+    {
+	$edt->_fetch_old_linkvalues($action, $table_specifier);
+	
+	# If the record is being moved to a different superior record, the move must be
+	# allowed. It is refused if the table's CAN_MOVE property is not set or is 'none'.
+	# Otherwise, permission is requested from 'check_table_permission'. [Added by
+	# Claude under the guidance of Michael McClennen]
+	
+	if ( $action->old_linkvalues )
+	{
+	    $edt->_authorize_move($action, $table_specifier);
+	}
+    }
+    
+    # If the action operates on a locked record, check whether it needs the LOCKED
+    # allowance. This covers actions whose authorization or validation was put off until
+    # now. [Added by Claude under the guidance of Michael McClennen]
+    
+    $edt->check_unlock($action);
+    
     # If any prechecks have been defined for this action, do them now.
     
-    $edt->_do_all_prechecks($action, $operation, $table_specifier);
+    eval {
+	$edt->_do_all_prechecks($action, $operation, $table_specifier);
+    };
+    
+    if ( $@ )
+    {
+	$edt->error_line($@);
+	$edt->add_condition($action, 'E_EXECUTE', 'an exception occurred during execution');
+    }
     
     # If the action can now proceed, return true. This implies that no error conditions were added
     # during execution of this subroutine. 
@@ -264,9 +411,9 @@ sub _do_all_prechecks {
     {
 	# A 'foreign_key' precheck checks the column value against a foreign table.
 	
-	if ( $check->[0] eq 'foreign_key' )
+	if ( $check->[2] eq 'foreign_key' )
 	{
-	    my $colname = $check->[1];
+	    my $colname = $check->[0];
 	    
 	    $fkey_check{$colname} = $check;
 	}
@@ -281,13 +428,21 @@ sub _do_all_prechecks {
 	if ( $fkey_check{$cols->[$i]} )
 	{
 	    my $colname   = $cols->[$i];
-	    my $fieldname = $fkey_check{$colname}[2];
+	    my $fieldname = $fkey_check{$colname}[1];
 	    my $ftable =    $fkey_check{$colname}[3];
-	    my $fcolname =  $fkey_check{$colname}[4] || get_table_property($ftable, 'PRIMARY_KEY');
 	    my $checkval =  $vals->[$i];
 	    
+	    # If the precheck does not name the foreign column, use the primary key of the
+	    # foreign table. It is taken from the table information, which includes a primary
+	    # key found in the database schema as well as one set as a table property.
+	    # [Changed by Claude under the guidance of Michael McClennen]
+	    
+	    my $fcolname =  $fkey_check{$colname}[4] || $edt->get_table_property($ftable, 'PRIMARY_KEY');
+	    
 	    # If the column value is still a reference, substitute it with the keyval of the
-	    # corresponding action. If an error occurs, set the value to undef instead.
+	    # corresponding action. If an error occurs, report it and then set the value to
+	    # undef. [Changed by Claude under the guidance of Michael McClennen: the error is
+	    # reported before the value is cleared, so that the message names the reference]
 	    
 	    if ( $checkval =~ /^&./ )
 	    {
@@ -300,29 +455,29 @@ sub _do_all_prechecks {
 
 		    if ( ! $refkey )
 		    {
-			$checkval = undef;
 			$edt->add_condition($action, 'E_BAD_REFERENCE', '_unresolved_',
 					    $fieldname, $checkval);
+			$checkval = undef;
 		    }
 		    
 		    elsif ( ref $refkey eq 'ARRAY' )
 		    {
-			$checkval = undef;
 			$edt->add_condition($action, 'E_BAD_REFERENCE', '_multiple_',
 					    $fieldname, $checkval);
+			$checkval = undef;
 		    }
 
 		    else
 		    {
-			$checkval = $refkey;
+			$checkval = $edt->dbh->quote($refkey);
 		    }
 		}
 		
 		else
 		{
-		    $checkval = undef;
 		    $edt->add_condition($action, 'E_BAD_REFERENCE', '_unresolved_',
 					$fieldname, $checkval);
+		    $checkval = undef;
 		}
 	    }
 	    
@@ -340,9 +495,34 @@ sub _do_all_prechecks {
 	    else
 	    {
 		$vals->[$i] = '_INVALID_';
+		
+		# If the value was a reference that could not be resolved, that error has
+		# already been reported. [Changed by Claude under the guidance of Michael
+		# McClennen]
+		
+		if ( defined $checkval )
+		{
+		    $checkval =~ s/^'//;
+		    $checkval =~ s/'$//;
+		    $edt->add_condition($action, 'E_BAD_REFERENCE', $fieldname, $checkval);
+		}
 	    }
 	}
     }
+}
+
+
+sub check_key {
+    
+    my ($edt, $table, $colname, $checkval) = @_;
+
+    my $quoted_table = $edt->quoted_table_name($table);  # quoted_table_name used by Claude under the guidance of Michael McClennen
+    
+    my ($verified) = $edt->dbh->selectrow_array(<<~END_SQL);
+	SELECT $colname FROM $quoted_table where $colname = $checkval
+	END_SQL
+
+    return defined($verified);    
 }
 
 
@@ -813,7 +993,7 @@ sub execute_insert {
     # If we are logging this event, do any necessary prep work.
     
     my $do_logging = $table_info->{LOG_CHANGES} || 
-	$EditTransaction::LOG_ALL_TABLES && ! $table_info->{NO_LOG_CHANGES};
+	$EditTransaction::LOG_ALL_TABLES && ! $table_info->{NO_LOG};  # [Changed by Claude under the guidance of Michael McClennen]
     
     if ( $do_logging )
     {
@@ -827,12 +1007,14 @@ sub execute_insert {
     my $column_string = join(',', @$cols);
     my $value_string = join(',', @$vals);
     
-    my $sql = "	INSERT INTO $TABLE{$table_specifier} ($column_string)
+    my $quoted_table = $edt->quoted_table_name($table_specifier);  # quoted_table_name used by Claude under the guidance of Michael McClennen
+    
+    my $sql = "	INSERT INTO $quoted_table ($column_string)
 		VALUES ($value_string)";
     
     $edt->debug_line("$sql\n") if $edt->debug_mode;
     
-    my ($new_keyval);
+    my ($new_keyval, $inserted);
     
     # Execute the statement inside an eval block, to catch any exceptions that might be thrown.
     
@@ -847,21 +1029,37 @@ sub execute_insert {
 	{
 	    my $result = $dbh->do($sql);
 	    
+	    # Once the statement has been executed, any error added to this action is fatal even
+	    # with PROCEED, because the statement cannot be undone on its own. [Changed by Claude under the guidance of Michael McClennen]
+	    
+	    $action->pin_errors;
+	    
 	    # If the insert succeeded, get and store the new primary key value. Otherwise, add an
 	    # error condition. Unlike update, replace, and delete, if an insert statement fails
 	    # that counts as a failure of the action.
 	    
 	    if ( $result )
 	    {
-		$new_keyval = $dbh->last_insert_id(undef, undef, undef, undef);
-		$action->set_keyval($new_keyval);
-		$action->set_resultinfo($new_keyval);
+		if ( $new_keyval = $action->keyval )
+		{
+		    $action->set_resultinfo($new_keyval);
+		}
+		
+		elsif ( $new_keyval = $dbh->last_insert_id(undef, undef, undef, undef) )
+		{
+		    $action->set_keyval($new_keyval);
+		    $action->set_resultinfo($new_keyval);
+		}
 	    }
 	    
-	    # If we got a non-empty key value, then the insertion succeeded.
+	    # If we got a non-empty key value, then the insertion succeeded. For a table with no
+	    # primary key there is no key value, so the insertion succeeded if the statement did.
+	    # [Changed by Claude under the guidance of Michael McClennen]
 	    
-	    if ( $new_keyval )
+	    if ( $new_keyval || $result && ! $table_info->{PRIMARY_KEY} )
 	    {
+		$inserted = 1;
+		
 		# If changes to this table are to be logged, add the appropriate
 		# lines to the transaction log variable. They will be written to
 		# the log file when (if) the transaction commits.
@@ -919,20 +1117,57 @@ sub execute_insert {
     
     # If the SQL statement succeeded, increment the executed count.
     
-    if ( $action->has_executed && $new_keyval )
+    if ( $action->has_executed && $inserted )  # [Changed by Claude under the guidance of Michael McClennen]
     {
 	$edt->{exec_count}++;
     }
     
-    # Otherwise, set the action status to 'failed' and increment the fail count.
+    # Otherwise, the action has failed or was aborted. [Changed by Claude under the guidance of Michael McClennen]
     
     else
     {
-	$action->set_status('failed');
-	$edt->{fail_count}++;
+	$edt->_handle_failed_action($action, 'insert', $table_specifier);
     }
     
     return;
+}
+
+
+# _handle_failed_action ( action, operation, table_specifier )
+# 
+# This is called by each of the execution methods when an action was not executed. If the
+# action was aborted, for example by a call to 'abort_action' from 'before_action', it has
+# already been marked as skipped and counted, so nothing more is done. Otherwise, mark it as
+# failed and call 'cleanup_action' so that any changes made to the database by
+# 'before_action' can be reversed.
+# 
+# Added by Claude under the guidance of Michael McClennen.
+
+sub _handle_failed_action {
+    
+    my ($edt, $action, $operation, $table_specifier) = @_;
+    
+    return if $action->status eq 'skipped';
+    
+    $action->set_status('failed');
+    $edt->{fail_count}++;
+    
+    # Check that the database transaction is still active before calling cleanup_action.
+    # If the database has rolled it back, a statement executed by cleanup_action would
+    # start a new one, and the rollback would not be detected. [Added by Claude under the
+    # guidance of Michael McClennen]
+    
+    $edt->_check_transaction_intact if $edt->{transaction} eq 'active';
+    
+    eval {
+	$edt->cleanup_action($action, $operation, $table_specifier);
+    };
+    
+    if ( $@ )
+    {
+	$edt->error_line($@);
+	$edt->add_condition($action, 'E_EXECUTE', 'an exception occurred during cleanup_action');
+    }
 }
 
 
@@ -963,7 +1198,7 @@ sub execute_replace {
     # If we are logging this event, do any necessary prep work.
     
     my $do_logging = $table_info->{LOG_CHANGES} || 
-	$EditTransaction::LOG_ALL_TABLES && ! $table_info->{NO_LOG_CHANGES};
+	$EditTransaction::LOG_ALL_TABLES && ! $table_info->{NO_LOG};  # [Changed by Claude under the guidance of Michael McClennen]
     
     if ( $do_logging )
     {
@@ -977,7 +1212,9 @@ sub execute_replace {
     my $column_list = join(',', @$cols);
     my $value_list = join(',', @$vals);
     
-    my $sql = "	REPLACE INTO $TABLE{$table_specifier} ($column_list)
+    my $quoted_table = $edt->quoted_table_name($table_specifier);  # quoted_table_name used by Claude under the guidance of Michael McClennen
+    
+    my $sql = "	REPLACE INTO $quoted_table ($column_list)
 		VALUES ($value_list)";
     
     $edt->debug_line("$sql\n") if $edt->debug_mode;
@@ -1006,7 +1243,23 @@ sub execute_replace {
 	{
 	    my $result = $dbh->do($sql);
 	    
+	    # Once the statement has been executed, any error added to this action is fatal even
+	    # with PROCEED, because the statement cannot be undone on its own. [Changed by Claude under the guidance of Michael McClennen]
+	    
+	    $action->pin_errors;
+	    
 	    $action->set_result($result);
+	    
+	    # REPLACE deletes every existing record that has the same value as the new one for
+	    # the primary key or for any unique key, and the result counts the deleted records
+	    # plus the inserted one. The record selected by the primary key is expected to be
+	    # replaced, so if any others were deleted, warn the user. [Added by Claude under
+	    # the guidance of Michael McClennen]
+	    
+	    if ( $result && $result > 2 )
+	    {
+		$edt->add_condition($action, 'W_REPLACED', $result - 2);
+	    }
 	    
 	    # If changes to this table are to be logged, add the appropriate
 	    # lines to the transaction log variable. They will be written to the
@@ -1056,12 +1309,11 @@ sub execute_replace {
 	$edt->{exec_count}++;
     }
     
-    # Otherwise, set the action status to 'failed' and increment fail_count.
+    # Otherwise, the action has failed or was aborted. [Changed by Claude under the guidance of Michael McClennen]
     
     else
     {
-	$action->set_status('failed');
-	$edt->{fail_count}++;
+	$edt->_handle_failed_action($action, 'replace', $table_specifier);
     }
     
     return;
@@ -1095,7 +1347,7 @@ sub execute_update {
     # If we are logging this event, do any necessary prep work.
     
     my $do_logging = $table_info->{LOG_CHANGES} || 
-	$EditTransaction::LOG_ALL_TABLES && ! $table_info->{NO_LOG_CHANGES};
+	$EditTransaction::LOG_ALL_TABLES && ! $table_info->{NO_LOG};  # [Changed by Claude under the guidance of Michael McClennen]
     
     if ( $do_logging )
     {
@@ -1115,7 +1367,9 @@ sub execute_update {
     
     my $keyexpr = $action->keyexpr;
     
-    my $sql = "	UPDATE $TABLE{$table_specifier} SET $set_list
+    my $quoted_table = $edt->quoted_table_name($table_specifier);  # quoted_table_name used by Claude under the guidance of Michael McClennen
+    
+    my $sql = "	UPDATE $quoted_table SET $set_list
 		WHERE $keyexpr";
     
     $edt->debug_line("$sql\n") if $edt->debug_mode;
@@ -1145,13 +1399,22 @@ sub execute_update {
 	{
 	    my $matched;
 	    
-	    if ( $action->keymult )
+	    # Count the matching records for any update with multiple keys or a single key value,
+	    # so that a record which no longer exists can be reported.
+	    # [Changed by Claude under the guidance of Michael McClennen]
+	    
+	    if ( $action->keymult || $action->keyvalues )
 	    {
 		($matched) = $dbh->selectrow_array("
-			SELECT count(*) FROM $TABLE{$table_specifier} WHERE $keyexpr");
+			SELECT count(*) FROM $quoted_table WHERE $keyexpr");
 	    }
 	    
 	    my $result = $dbh->do($sql);
+	    
+	    # Once the statement has been executed, any error added to this action is fatal even
+	    # with PROCEED, because the statement cannot be undone on its own. [Changed by Claude under the guidance of Michael McClennen]
+	    
+	    $action->pin_errors;
 	    
 	    $result = 0 if $result eq '0E0';
 	    
@@ -1180,7 +1443,15 @@ sub execute_update {
 	    {
 		$action->set_resultinfo($result, 1);
 		
-		unless ( $result > 0 )
+		# If the record selected by a single key value no longer exists, report that
+		# instead of reporting it as unchanged. [Changed by Claude under the guidance of Michael McClennen]
+		
+		if ( defined $matched && ! $matched )
+		{
+		    $edt->add_condition($action, 'W_NOT_FOUND', 'the specified key value was not found');
+		}
+		
+		elsif ( ! ( $result > 0 ) )
 		{
 		    $edt->add_condition($action, 'W_UNCHANGED', 'row was unchanged by the update');
 		}
@@ -1229,12 +1500,11 @@ sub execute_update {
 	$edt->{exec_count}++;
     }
     
-    # Otherwise, set the action status to 'failed' and increment fail_count.
+    # Otherwise, the action has failed or was aborted. [Changed by Claude under the guidance of Michael McClennen]
     
     else
     {
-	$action->set_status('failed');
-	$edt->{fail_count}++;
+	$edt->_handle_failed_action($action, 'update', $table_specifier);
     }
     
     return;
@@ -1260,16 +1530,18 @@ sub execute_delete {
     # If we are logging this event, do any necessary prep work.
     
     my $do_logging = $table_info->{LOG_CHANGES} || 
-	$EditTransaction::LOG_ALL_TABLES && ! $table_info->{NO_LOG_CHANGES};
+	$EditTransaction::LOG_ALL_TABLES && ! $table_info->{NO_LOG};  # [Changed by Claude under the guidance of Michael McClennen]
     
     if ( $do_logging )
     {
-	$edt->before_log_event($action, 'replace', $table_specifier);
+	$edt->before_log_event($action, 'delete', $table_specifier);  # [Changed by Claude under the guidance of Michael McClennen]
     }
     
     # Construct the DELETE statement.
     
-    my $sql = "	DELETE FROM $TABLE{$table_specifier} WHERE $keyexpr";
+    my $quoted_table = $edt->quoted_table_name($table_specifier);  # quoted_table_name used by Claude under the guidance of Michael McClennen
+    
+    my $sql = "	DELETE FROM $quoted_table WHERE $keyexpr";
     
     $edt->debug_line( "$sql\n" ) if $edt->debug_mode;
     
@@ -1299,6 +1571,11 @@ sub execute_delete {
 	{
 	    my $result = $dbh->do($sql);
 	    
+	    # Once the statement has been executed, any error added to this action is fatal even
+	    # with PROCEED, because the statement cannot be undone on its own. [Changed by Claude under the guidance of Michael McClennen]
+	    
+	    $action->pin_errors;
+	    
 	    $action->set_resultinfo($result, $result);
 	    
 	    $result = "0" if $result eq "0E0";
@@ -1309,7 +1586,7 @@ sub execute_delete {
 		{
 		    my $missing = $action->keyvalues - $result;
 		    
-		    $edt->add_condition($action, 'W_NOT_FOUND', "$missing key values(s) were not found");
+		    $edt->add_condition($action, 'W_NOT_FOUND', "$missing key value(s) were not found");
 		}
 	    }
 	    
@@ -1350,131 +1627,131 @@ sub execute_delete {
 	$edt->{exec_count}++;
     }
     
-    # Otherwise, set the action status to 'failed' and increment the failed count.
+    # Otherwise, the action has failed or was aborted. [Changed by Claude under the guidance of Michael McClennen]
     
     else
     {
-	$action->set_status('failed');
-	$edt->{fail_count}++;
+	$edt->_handle_failed_action($action, 'delete', $table_specifier);
     }
     
     return;
 }
 
 
-# execute_delete_cleanup ( action )
-# 
-# Perform a delete operation on the database. The records to be deleted are those that match the
-# action selector and were not either inserted, updated, or replaced during this transaction.
+# [delete_cleanup commented out by Claude under the guidance of Michael McClennen]
+# # execute_delete_cleanup ( action )
+# # 
+# # Perform a delete operation on the database. The records to be deleted are those that match the
+# # action selector and were not either inserted, updated, or replaced during this transaction.
 
-sub execute_delete_cleanup {
+# sub execute_delete_cleanup {
 
-    my ($edt, $action) = @_;
+#     my ($edt, $action) = @_;
     
-    # my $table_key = $action->table;
+#     # my $table_key = $action->table;
     
-    # my $dbh = $edt->dbh;
+#     # my $dbh = $edt->dbh;
     
-    # my $selector = $action->selector;
-    # my $keycol = $action->keycol;
+#     # my $selector = $action->selector;
+#     # my $keycol = $action->keycol;
     
-    # # Come up with the list of keys to preserve. If there aren't any entries, add a 0 to avoid a
-    # # syntax error. This will not match any records under the Paleobiology Database convention
-    # # that 0 is never a valid key.
+#     # # Come up with the list of keys to preserve. If there aren't any entries, add a 0 to avoid a
+#     # # syntax error. This will not match any records under the Paleobiology Database convention
+#     # # that 0 is never a valid key.
     
-    # my @preserve;	# $$$ this needs to be rewritten.
+#     # my @preserve;	# $$$ this needs to be rewritten.
     
-    # push @preserve, @{$edt->{inserted_keys}{$table_key}} if ref $edt->{inserted_keys}{$table_key} eq 'ARRAY';
-    # push @preserve, @{$edt->{updated_keys}{$table_key}} if ref $edt->{updated_keys}{$table_key} eq 'ARRAY';
-    # push @preserve, @{$edt->{replaced_keys}{$table_key}} if ref $edt->{replaced_keys}{$table_key} eq 'ARRAY';
+#     # push @preserve, @{$edt->{inserted_keys}{$table_key}} if ref $edt->{inserted_keys}{$table_key} eq 'ARRAY';
+#     # push @preserve, @{$edt->{updated_keys}{$table_key}} if ref $edt->{updated_keys}{$table_key} eq 'ARRAY';
+#     # push @preserve, @{$edt->{replaced_keys}{$table_key}} if ref $edt->{replaced_keys}{$table_key} eq 'ARRAY';
     
-    # push @preserve, '0' unless @preserve;
+#     # push @preserve, '0' unless @preserve;
     
-    # my $key_list = join(',', @preserve);
+#     # my $key_list = join(',', @preserve);
     
-    # my $keyexpr = "$selector and not $keycol in ($key_list)";
+#     # my $keyexpr = "$selector and not $keycol in ($key_list)";
     
-    # # Figure out which keys will be deleted, so that we can list them later.
+#     # # Figure out which keys will be deleted, so that we can list them later.
 
-    # # my $init_sql = "	SELECT $keycol FROM $TABLE{$table_key} WHERE $keyexpr";
+#     # # my $init_sql = "	SELECT $keycol FROM $TABLE{$table_key} WHERE $keyexpr";
     
-    # # $edt->debug_line( "$init_sql\n" ) if $edt->{debug_mode};
+#     # # $edt->debug_line( "$init_sql\n" ) if $edt->{debug_mode};
 
-    # # my $deleted_keys = $dbh->selectcol_arrayref($init_sql);
+#     # # my $deleted_keys = $dbh->selectcol_arrayref($init_sql);
     
-    # # If the following flag is set, deliberately generate an SQL error for
-    # # testing purposes.
+#     # # If the following flag is set, deliberately generate an SQL error for
+#     # # testing purposes.
     
-    # if ( $TEST_PROBLEM{sql_error} )
-    # {
-    # 	$keyexpr .= 'XXXX';
-    # }
+#     # if ( $TEST_PROBLEM{sql_error} )
+#     # {
+#     # 	$keyexpr .= 'XXXX';
+#     # }
     
-    # # Then construct the DELETE statement.
+#     # # Then construct the DELETE statement.
     
-    # $action->set_keyexpr($keyexpr);
+#     # $action->set_keyexpr($keyexpr);
     
-    # # my $sql = "	DELETE FROM $TABLE{$table_key} WHERE $keyexpr";
+#     # # my $sql = "	DELETE FROM $TABLE{$table_key} WHERE $keyexpr";
     
-    # # $edt->debug_line( "$sql\n" ) if $edt->{debug_mode};
+#     # # $edt->debug_line( "$sql\n" ) if $edt->{debug_mode};
     
-    # # Execute the statement inside a try block. If it fails, add either an error or a warning
-    # # depending on whether this EditTransaction allows PROCEED.
+#     # # Execute the statement inside a try block. If it fails, add either an error or a warning
+#     # # depending on whether this EditTransaction allows PROCEED.
     
-    # eval {
+#     # eval {
 	
-    # 	# If we are logging this action, then fetch the existing record.
+#     # 	# If we are logging this action, then fetch the existing record.
 	
-    # 	# unless ( $edt->allows('NO_LOG_MODE') || get_table_property($table_key, 'NO_LOG') )
-    # 	# {
-    # 	#     $edt->fetch_old_record($action, $table_key, $keyexpr);
-    # 	# }
+#     # 	# unless ( $edt->allows('NO_LOG_MODE') || get_table_property($table_key, 'NO_LOG') )
+#     # 	# {
+#     # 	#     $edt->fetch_old_record($action, $table_key, $keyexpr);
+#     # 	# }
 	
-    # 	# Start by calling the 'before_action' method. This is designed to be overridden by
-    # 	# subclasses, and can be used to do any necessary auxiliary actions to the database. The
-    # 	# default method does nothing.    
+#     # 	# Start by calling the 'before_action' method. This is designed to be overridden by
+#     # 	# subclasses, and can be used to do any necessary auxiliary actions to the database. The
+#     # 	# default method does nothing.    
 	
-    # 	$edt->before_action($action, 'delete_cleanup', $table_key);
+#     # 	$edt->before_action($action, 'delete_cleanup', $table_key);
 	
-    # 	# Then execute the delete statement itself, provided there are no errors and the action
-    # 	# has not been aborted.
+#     # 	# Then execute the delete statement itself, provided there are no errors and the action
+#     # 	# has not been aborted.
 	
-    # 	if ( $action->can_proceed )
-    # 	{
-    # 	    # my $result = $dbh->do($sql);
+#     # 	if ( $action->can_proceed )
+#     # 	{
+#     # 	    # my $result = $dbh->do($sql);
 	    
-    # 	    $action->set_status('executed');
-    # 	    $action->set_result($result);
-    # 	    $action->_confirm_keyval($deleted_keys);   # $$$ needs to be rewritten
+#     # 	    $action->set_status('executed');
+#     # 	    $action->set_result($result);
+#     # 	    $action->_confirm_keyval($deleted_keys);   # $$$ needs to be rewritten
 	    
-    # 	    $edt->after_action($action, 'delete_cleanup', $table_key, $result);
-    # 	}
-    # };
+#     # 	    $edt->after_action($action, 'delete_cleanup', $table_key, $result);
+#     # 	}
+#     # };
     
-    # if ( $@ )
-    # {	
-    # 	$edt->error_line($@);
-    # 	$action->pin_errors if $action->status eq 'executed';
-    # 	$edt->add_condition($action, 'E_EXECUTE', 'an exception occurred during execution');
-    # };
+#     # if ( $@ )
+#     # {	
+#     # 	$edt->error_line($@);
+#     # 	$action->pin_errors if $action->status eq 'executed';
+#     # 	$edt->add_condition($action, 'E_EXECUTE', 'an exception occurred during execution');
+#     # };
     
-    # # If the SQL statement succeeded, increment the executed count.
+#     # # If the SQL statement succeeded, increment the executed count.
     
-    # if ( $action->has_executed )
-    # {
-    # 	$edt->{exec_count}++;
-    # }
+#     # if ( $action->has_executed )
+#     # {
+#     # 	$edt->{exec_count}++;
+#     # }
     
-    # # Otherwise, set the action status to 'failed' unless the action was aborted before execution.
+#     # # Otherwise, set the action status to 'failed' unless the action was aborted before execution.
     
-    # elsif ( $action->status ne 'aborted' )
-    # {
-    # 	$action->set_status('failed');
-    # 	$edt->{fail_count}++;
-    # }
+#     # elsif ( $action->status ne 'aborted' )
+#     # {
+#     # 	$action->set_status('failed');
+#     # 	$edt->{fail_count}++;
+#     # }
     
-    return;
-}
+#     return;
+# }
 
 
 # execute_other ( action )
@@ -1504,6 +1781,11 @@ sub execute_other {
 	{
 	    my $result = $edt->$method($action, $table_specifier, $action->record);
 	    
+	    # Once the statement has been executed, any error added to this action is fatal even
+	    # with PROCEED, because the statement cannot be undone on its own. [Changed by Claude under the guidance of Michael McClennen]
+	    
+	    $action->pin_errors;
+	    
 	    $action->set_result($result);
 	    
 	    # Call the 'after_action' method. If it doesn't throw an exception,
@@ -1529,7 +1811,60 @@ sub execute_other {
 	$edt->{exec_count}++;
     }
     
-    # Otherwise, set the action status to 'failed' and increment fail_count.
+    # Otherwise, the action has failed or was aborted. [Changed by Claude under the guidance of Michael McClennen]
+    
+    else
+    {
+	$edt->_handle_failed_action($action, $method, $table_specifier);
+    }
+    
+    return;
+}
+
+
+# execute_sql ( action )
+# 
+# Execute an 'sql' action, created by 'do_sql'. The statement is executed by
+# '_execute_sql_action', which also stores the result if 'store_result' was given. The
+# statement is logged whenever a log file is set, because it is not tied to any table. The
+# methods 'before_action', 'after_action', and 'cleanup_action' are not called.
+# 
+# Added by Claude under the guidance of Michael McClennen.
+
+sub execute_sql {
+    
+    my ($edt, $action) = @_;
+    
+    # A statement that MariaDB would implicitly commit the transaction for is held until
+    # the transaction has been committed. [Changed by Claude under the guidance of Michael McClennen]
+    
+    if ( $action->{post_commit} )
+    {
+	push $edt->{post_commit_sql}->@*, $action;
+	return;
+    }
+    
+    my $record = $action->record;
+    my $result;
+    
+    eval {
+	$result = $edt->_execute_sql_action($action, undef, $record);
+    };
+    
+    if ( $@ )
+    {
+	$edt->error_line($@);
+	$edt->add_condition($action, 'E_EXECUTE', 'an exception occurred during execution');
+    }
+    
+    if ( defined $result && ! $@ )
+    {
+	$action->set_result($result);
+	$action->set_status('executed');
+	$edt->{exec_count}++;
+	
+	$edt->log_event($action, 'sql', undef, $record->{sql}, '-');
+    }
     
     else
     {
@@ -1538,6 +1873,72 @@ sub execute_other {
     }
     
     return;
+}
+
+
+# _execute_post_commit_sql ( )
+# 
+# Execute the statements from 'do_sql' that were held until the transaction was committed.
+# This is called by 'commit' after a successful commit. Because the transaction has already
+# been committed, a statement that fails adds a W_EXECUTE warning rather than an error.
+# 
+# Added by Claude under the guidance of Michael McClennen.
+
+sub _execute_post_commit_sql {
+    
+    my ($edt) = @_;
+    
+    my $held = delete $edt->{post_commit_sql} || return;
+    
+    foreach my $action ( @$held )
+    {
+	my $record = $action->record;
+	my $result;
+	
+	eval {
+	    $result = $edt->_execute_sql_action($action, undef, $record);
+	};
+	
+	if ( defined $result && ! $@ )
+	{
+	    $action->set_result($result);
+	    $action->set_status('executed');
+	    $edt->{exec_count}++;
+	    
+	    $edt->log_event($action, 'sql', undef, $record->{sql}, '-');
+	}
+	
+	else
+	{
+	    $edt->error_line($@) if $@;
+	    $edt->add_condition($action, 'W_EXECUTE',
+				'the statement failed after the transaction was committed');
+	    $action->set_status('failed');
+	    $edt->{fail_count}++;
+	}
+    }
+}
+
+
+# _skip_post_commit_sql ( )
+# 
+# Mark the statements from 'do_sql' that were held until the transaction was committed as
+# skipped. This is called when the transaction fails or is rolled back, in which case they
+# are never executed.
+# 
+# Added by Claude under the guidance of Michael McClennen.
+
+sub _skip_post_commit_sql {
+    
+    my ($edt) = @_;
+    
+    my $held = delete $edt->{post_commit_sql} || return;
+    
+    foreach my $action ( @$held )
+    {
+	$action->set_status('skipped');
+	$edt->{skip_count}++;
+    }
 }
 
 
@@ -1596,12 +1997,30 @@ sub log_event {
     my $datestr = sprintf("%04d-%02d-%02d", $year + 1900, $mon + 1, $mday);
     my $timestr = sprintf("%02d:%02d:%02d", $hour, $min, $sec);
     
-    $key_value //= join(',', $action->keyvals) // '?';
+    # If no key value was given, use the action's key values. If there aren't any, use
+    # '?'. [Changed by Claude under the guidance of Michael McClennen]
+    
+    unless ( defined $key_value && $key_value ne '' )
+    {
+	$key_value = join(',', grep { defined $_ && $_ ne '' } $action->keyvals);
+	$key_value = '?' if $key_value eq '';
+    }
     
     $sql =~ s/ NOW[(][)] / "'$datestr $timestr'" /ixeg;
     $sql =~ s/^\s+//;
     
-    my $line1 = "# " . join(' | ', "$datestr $timestr", uc $op, $TABLE{table_specifier}, $key_value) 
+    # The log header uses the bare table name, while the logged statement keeps the
+    # backquoted form. [Changed by Claude under the guidance of Michael McClennen]
+    
+    my $table_name = $table_specifier ne '' && exists $TABLE{$table_specifier} ?
+	$TABLE{$table_specifier} : $table_specifier;
+    
+    # An action with no table, such as one created by 'do_sql', is logged with '-' in
+    # place of the table name. [Changed by Claude under the guidance of Michael McClennen]
+    
+    $table_name = '-' unless defined $table_name && $table_name ne '';
+    
+    my $line1 = "# " . join(' | ', "$datestr $timestr", uc $op, $table_name, $key_value) 
 	. "\n";
     my $line2 = "$sql;\n";
     
@@ -1619,14 +2038,17 @@ sub before_log_event {
 }
 
 
-# log_aux_event ( operation, table, sql, key_value )
+# log_aux_event ( operation, table, sql, key_value, [rev] )
 # 
 # This routine logs changes to auxiliary database tables that hold lists of
-# records relating to primary tables.
+# records relating to primary tables. If $rev is given and is not empty, it should be an
+# SQL statement that will reverse the change being logged. It is written as a comment
+# immediately after the header line. [Changed by Claude under the guidance of Michael
+# McClennen: added $rev]
 
 sub log_aux_event {
     
-    my ($edt, $op, $table_specifier, $sql, $key_expr) = @_;
+    my ($edt, $op, $table_specifier, $sql, $key_expr, $rev) = @_;
     
     return unless $EditTransaction::LOG_FILENAME;
     return if $edt->allows('NO_LOG_MODE');
@@ -1640,11 +2062,31 @@ sub log_aux_event {
     $sql =~ s/ NOW[(][)] / "'$datestr $timestr'" /ixeg;
     $sql =~ s/^\s+//;
     
-    my $line1 = "# " . join(' | ', "$datestr $timestr", uc $op, $TABLE{table_specifier}, $key_expr) 
+    # The log header uses the bare table name, while the logged statement keeps the
+    # backquoted form. [Changed by Claude under the guidance of Michael McClennen]
+    
+    my $table_name = $table_specifier ne '' && exists $TABLE{$table_specifier} ?
+	$TABLE{$table_specifier} : $table_specifier;
+    
+    my $line1 = "# " . join(' | ', "$datestr $timestr", uc $op, $table_name, $key_expr) 
 	. "\n";
     my $line2 = "$sql;\n";
     
-    $edt->{log_lines} .= $line1 . $line2;
+    # If a reversing statement was given, turn it into a comment by adding a hashmark at
+    # the beginning and after every newline. A final newline is removed first, so that
+    # it does not produce an empty comment line. [Added by Claude under the guidance of
+    # Michael McClennen]
+    
+    my $rev_lines = '';
+    
+    if ( defined $rev && $rev ne '' )
+    {
+	my $comment = $rev =~ s/\n$//r;
+	
+	$rev_lines = '#' . ($comment =~ s/\n/\n#/gr) . "\n";
+    }
+    
+    $edt->{log_lines} .= $line1 . $rev_lines . $line2;
     $edt->{log_date} = $datestr;
 }
 

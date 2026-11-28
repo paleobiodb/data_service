@@ -25,7 +25,7 @@ use namespace::clean;
 our %OPERATION_TYPE = ( skip => 'record', test => 'record', insupdate => 'record',
 			insert => 'record', update => 'record', replace => 'record',
 			update_many => 'selector', insupdate => 'record', null => 'record',
-			delete => 'keys', delete_cleanup => 'keys',
+			delete => 'keys', # delete_cleanup => 'keys',  [commented out by Claude under the guidance of Michael McClennen]
 			delete_many => 'selector', sql => 'selector', other => 'keys' );
 
 
@@ -40,10 +40,10 @@ sub new {
     die "unknown operation '$operation'" unless $operation && $OPERATION_TYPE{$operation};
     die "missing action label" unless $label;
     
-    # A valid table name is not required for a skipped action, but is required for every other
-    # kind of action.
+    # A valid table name is not required for a skipped action or an 'sql' action, but is
+    # required for every other kind of action. [Changed by Claude under the guidance of Michael McClennen]
     
-    die "missing tablename" unless $table_specifier || $operation eq 'skip';
+    die "missing tablename" unless $table_specifier || $operation eq 'skip' || $operation eq 'sql';
     
     # Create a basic object to represent this action.
     
@@ -213,6 +213,12 @@ sub add_child {
 	push $parent->{child}->@*, $child;
 	$child->{parent} = $parent;
 	$child->{label} = $parent->{label} . '-' . scalar($parent->{child}->@*);
+	
+	# Conditions already attached to the child are relabeled to match.
+	# [Changed by Claude under the guidance of Michael McClennen]
+	
+	$_->[0] = $child->{label} foreach $child->conditions;
+	
 	
 	foreach my $c ( $child->conditions )
 	{
@@ -408,13 +414,34 @@ sub linkexpr {
     
     if ( $_[0]{linkexpr} && $_[0]{linkcol} )
     {
-	return "$_[0]{linkcol} in ($_[0]{linkexpr})";
+	return "$_[0]{authcol} in ($_[0]{linkexpr})";
     }
     
     else
     {
 	return '0';
     }
+}
+
+
+# set_old_linkvalues ( value... ) and old_linkvalues ( )
+# 
+# If an update or replace changes the link value of a record in a subordinate table, the
+# link value(s) the record had before the change are stored using 'set_old_linkvalues'.
+# They are returned by 'old_linkvalues', and are used by 'auth_keys'. [Added by Claude
+# under the guidance of Michael McClennen]
+
+sub set_old_linkvalues {
+    
+    my ($action, @values) = @_;
+    
+    $action->{old_linkval} = \@values;
+}
+
+
+sub old_linkvalues {
+    
+    return ref $_[0]{old_linkval} eq 'ARRAY' ? $_[0]{old_linkval}->@* : ();
 }
 
 
@@ -533,6 +560,31 @@ sub has_condition {
     }
     
     # If we haven't found a matching condition, return false.
+    
+    return '';
+}
+
+
+# field_has_error ( field_name )
+# 
+# Return true if this action has an error condition, or an error that was demoted to a
+# warning, whose first parameter is the specified field name. Validation uses this to skip
+# the column checks for a field whose value a client module has already reported, so that
+# the same problem is not reported twice. Cautions and warnings do not count. [Added by
+# Claude under the guidance of Michael McClennen]
+
+sub field_has_error {
+    
+    my ($action, $field_name) = @_;
+    
+    return '' unless defined $field_name && $field_name ne '' &&
+	ref $action->{conditions} eq 'ARRAY';
+    
+    foreach my $c ( $action->{conditions}->@* )
+    {
+	return 1 if ref $c eq 'ARRAY' && $c->[1] =~ /^[ED]_/ &&
+	    defined $c->[2] && $c->[2] eq $field_name;
+    }
     
     return '';
 }
@@ -952,12 +1004,12 @@ sub all_directives {
 
 sub add_precheck {
 
-    my ($action, $column_name, $check_type, @params) = @_;
+    my ($action, $column_name, $field_name, $check_type, @params) = @_;
 
     croak "invalid precheck '$check_type'" unless $check_type eq 'foreign_key';
 
     $action->{prechecks} ||= [ ];
-    push $action->{prechecks}->@*, [ $column_name, $check_type, @params ];
+    push $action->{prechecks}->@*, [ $column_name, $field_name, $check_type, @params ];
 }
 
 
@@ -1030,7 +1082,7 @@ sub set_attr_key {
     croak "you must specify an attribute name" unless $attr;
     croak "you must specify a key" unless $key;
     croak "attribute '$attr' is not a hash" if exists $action->{attrs}{$attr} &&
-	! ref $action->{attrs}{$attr} eq 'HASH';
+	ref $action->{attrs}{$attr} ne 'HASH';  # [Changed by Claude under the guidance of Michael McClennen]
     
     $action->{attrs}{$attr}{$key} = $value;
 }

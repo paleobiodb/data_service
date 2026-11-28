@@ -9,11 +9,15 @@
 
 use strict;
 
+# [Changed by Claude under the guidance of Michael McClennen: the table specifier
+# ARCHIVES is now ARCHIVE_DATA.]
+
 use lib '..';
 
 package PB2::ArchiveEntry;
 
 use TableDefs qw(%TABLE);
+use ArchiveEdit;  # [Added by Claude under the guidance of Michael McClennen: this module used the base EditTransaction class]
 
 use ExternalIdent qw(generate_identifier VALID_IDENTIFIER);
 use TableData qw(complete_ruleset);
@@ -57,19 +61,24 @@ sub initialize {
     
     # Rulesets for entering and updating data.
     
+    # [Changed by Claude under the guidance of Michael McClennen: these rules allow empty
+    # values, so that the empty string or null in a request body reaches the data entry
+    # code under the field's own name. parse_body_records used to fill in empty values
+    # itself, under the name they were given by, and dropped null values.]
+    
     $ds->define_ruleset('1.2:archives:entry' =>
-	{ param => '_label', valid => ANY_VALUE },
+	{ param => '_label', allow_empty => 1, valid => ANY_VALUE },
 	    "This parameter is only necessary in body records, and then only if",
 	    "more than one record is included in a given request. This allows",
 	    "you to associate any returned error messages with the records that",
 	    "generated them. You may provide any non-empty value.",
-	{ optional => '_operation', valid => ANY_VALUE },
+	{ optional => '_operation', allow_empty => 1, valid => ANY_VALUE },
 	    "You may provide a value for this attribute in any record",
 	    "submitted to this data service. This specifies the operation.",
 	    "to be performed using this record, overriding the automatic",
 	    "determination. The main use of this field is with the value 'delete',",
 	    "which causes this record to be deleted from the database.",
-	{ param => 'archive_id', valid => VALID_IDENTIFIER('DAR'), alias => ['archive_no' ,'oid', 'id' ] },
+	{ param => 'archive_id', allow_empty => 1, valid => VALID_IDENTIFIER('DAR'), alias => ['archive_no' ,'oid', 'id' ] },
 	    "The identifier of the data archive record to be updated. If it is",
 	    "empty, a new record will be created. You can also use the alias B<C<archive_no>>.");
     
@@ -85,15 +94,32 @@ sub initialize {
 	">>The body of this request must be either a single JSON object, or an array of",
 	"JSON objects, or else a single record in C<application/x-www-form-urlencoded> format.",
 	"The fields in each record must be as specified below. If no specific documentation is given",
-	"the value must match the corresponding column in the C<B<$TABLE{ARCHIVES}>> table",
+	"the value must match the corresponding column in the C<B<$TABLE{ARCHIVE_DATA}>> table",
 	"in the database.",
 	{ allow => '1.2:archives:entry' });
+    
+    # [Added by Claude under the guidance of Michael McClennen: the records to delete may
+    # be given in the request body, with this ruleset, if no identifiers are given in the
+    # URL. The identifier in the delete ruleset is optional for that reason.]
+    
+    # [Changed by Claude under the guidance of Michael McClennen: these rules allow empty
+    # values, so that the empty string or null in a request body reaches the data entry
+    # code under the field's own name. parse_body_records used to fill in empty values
+    # itself, under the name they were given by, and dropped null values.]
+    
+    $ds->define_ruleset('1.2:archives:delete_body' =>
+	{ param => 'archive_id', allow_empty => 1, valid => VALID_IDENTIFIER('DAR'),
+	  alias => ['archive_no', 'id', 'oid'] },
+	    "The identifier of a record to be deleted.",
+	{ optional => '_label', allow_empty => 1, valid => ANY_VALUE },
+	    "You may provide a label for each record, which will be included with any",
+	    "errors or warnings generated from it.");
     
     $ds->define_ruleset('1.2:archives:delete' =>
 	">>The following parameter may be given either in the URL or in",
 	"the request body. Either way, you may specify more than one value,",
 	"as a comma-separated list.",
-	{ param => 'archive_id', valid => VALID_IDENTIFIER('DAR'), list => ',',
+	{ optional => 'archive_id', valid => VALID_IDENTIFIER('DAR'), list => ',',
 	  alias => ['archive_no', 'id', 'oid'] },
 	    "The identifier(s) of the data archive record(s) to delete.",
 	{ optional => 'allow', valid => '1.2:archives:allowances', list => ',' },
@@ -103,7 +129,7 @@ sub initialize {
     
     my $dbh = $ds->get_connection;
     
-    complete_ruleset($ds, $dbh, '1.2:archives:entry', 'ARCHIVES');
+    complete_ruleset($ds, $dbh, '1.2:archives:entry', 'ARCHIVE_DATA');
 }
 
 
@@ -119,7 +145,7 @@ sub update_archives {
     my $allowances = { };
     
     my $main_params = $request->get_main_params($allowances, '1.2:archives:specifier');
-    my $perms = $request->require_authentication('ARCHIVES');
+    my $perms = $request->require_authentication('ARCHIVE_DATA');
     
     # Then decode the body, and extract input records from it. If an error occured, return an
     # HTTP 400 result. For now, we will look for the global parameters under the key 'all'.
@@ -131,17 +157,17 @@ sub update_archives {
 	die $request->exception(400, "Bad data");
     }
     
-    # If we get here without any errors being detected so far, create a new EditTransaction object to
+    # If we get here without any errors being detected so far, create a new ArchiveEdit object to
     # handle this operation.
     
-    my $edt = EditTransaction->new($request, $perms, 'ARCHIVES', $allowances);
+    my $edt = ArchiveEdit->new($request, $perms, 'ARCHIVE_DATA', $allowances);
     
     # Now go through the records and handle each one in turn. This will check every record and
     # queue them up for insertion and/or updating.
     
     foreach my $r (@records)
     {
-	$edt->process_record('ARCHIVES', $r);
+	$edt->process_record('ARCHIVE_DATA', $r);
     }
     
     # If no errors have been detected so far, execute the queued actions inside a database
@@ -154,7 +180,10 @@ sub update_archives {
     
     $request->collect_edt_warnings($edt);
     
-    if ( $edt->errors )
+    # [Changed by Claude under the guidance of Michael McClennen: fatals, not errors,
+    # which also counts errors demoted by PROCEED, NOT_FOUND, or NOT_PERMITTED.]
+    
+    if ( $edt->fatals )
     {
     	$request->collect_edt_errors($edt);
     	die $request->exception(400, "Bad request");
@@ -179,11 +208,17 @@ sub update_archives {
     
     my @deleted_keys = $edt->deleted_keys;
     
-    $request->list_deleted_archives(\@deleted_keys, $edt->key_labels) if @deleted_keys;
+    # [Changed by Claude under the guidance of Michael McClennen: the labels are
+    # those of the table ARCHIVE_DATA.]
+    $request->list_deleted_archives(\@deleted_keys,
+				    $edt->key_labels('ARCHIVE_DATA')) if @deleted_keys;
     
     my @existing_keys = ($edt->inserted_keys, $edt->updated_keys, $edt->replaced_keys);
     
-    $request->list_updated_archives($dbh, \@existing_keys, $edt->key_labels) if @existing_keys;
+    # [Changed by Claude under the guidance of Michael McClennen: the labels are
+    # those of the table ARCHIVE_DATA.]
+    $request->list_updated_archives($dbh, \@existing_keys,
+				    $edt->key_labels('ARCHIVE_DATA')) if @existing_keys;
 }
 
 
@@ -212,7 +247,7 @@ sub list_updated_archives {
     # Generate the main query.
     
     $request->{main_sql} = "
-	SELECT $calc arch.* FROM $TABLE{ARCHIVES} as arch
+	SELECT $calc arch.* FROM $TABLE{ARCHIVE_DATA} as arch
 	WHERE arch.archive_no in ($key_list)
 	ORDER BY arch.archive_no";
     
@@ -236,48 +271,70 @@ sub delete_archives {
     
     my $dbh = $request->get_connection;
     
-    # Get the archive identifiers to delete from the URL paramters. This operation takes no body.
+    # Get the archives to delete from the URL parameters. [Changed by Claude under the
+    # guidance of Michael McClennen: if there are none, the records to delete are read
+    # from the request body.]
     
     my (@id_list) = $request->clean_param_list('archive_id');
     
+    unless ( @id_list )
+    {
+	@id_list = $request->parse_body_records({ }, '1.2:archives:delete_body');
+	
+	die $request->exception(400, "Bad request") if $request->errors;
+    }
+    
     # Check for any allowances.
     
-    my $allowances = { MULTI_DELETE => 1 };
+    # [Changed by Claude under the guidance of Michael McClennen: no allowance is set by
+    # default. MULTI_DELETE was set, which EditTransaction does not define, so that every
+    # delete returned a W_BAD_ALLOWANCE warning.]
+    
+    my $allowances = { };
     
     if ( my @allowance = $request->clean_param_list('allow') )
     {
 	$allowances->{$_} = 1 foreach @allowance;
     }
     
-    # Determine our authentication info, and then create an EditTransaction object.
+    # Determine our authentication info, and then create an ArchiveEdit object.
     
-    my $perms = $request->require_authentication('ARCHIVES');
+    my $perms = $request->require_authentication('ARCHIVE_DATA');
     
-    my $edt = EditTransaction->new($request, $perms, 'ARCHIVES', $allowances);
+    my $edt = ArchiveEdit->new($request, $perms, 'ARCHIVE_DATA', $allowances);
     
     # Then go through the records and handle each one in turn.
     
     foreach my $id (@id_list)
     {
-	$edt->delete_record('ARCHIVES', $id);
+	$edt->delete_record('ARCHIVE_DATA', $id);
     }
     
-    # After the deletion(s) are done, adjust the auto_increment value of the table to one more
-    # than the new maximum archive_no, whatever that may be.
+    # [Removed by Claude under the guidance of Michael McClennen: the auto_increment
+    # value of the table was reset after the deletions, so that a deleted number could be
+    # given to a new record. The ALTER TABLE statement also committed the transaction
+    # implicitly.]
     
-    $edt->do_sql("ALTER TABLE $TABLE{ARCHIVES} auto_increment=1");
+    # $edt->do_sql("ALTER TABLE $TABLE{ARCHIVE_DATA} auto_increment=1");
     
     # If no errors have been detected so far, execute the queued actions inside a database
     # transaction. If any errors occur during that process, the transaction will be automatically
     # rolled back. Otherwise, it will be automatically committed.
     
-    $edt->execute;
+    # [Changed by Claude under the guidance of Michael McClennen: commit, not execute,
+    # which left the transaction uncommitted, so that it was rolled back and nothing was
+    # deleted.]
+    
+    $edt->commit;
     
     # Now handle any errors or warnings that may have been generated.
     
     $request->collect_edt_warnings($edt);
     
-    if ( $edt->errors )
+    # [Changed by Claude under the guidance of Michael McClennen: fatals, not errors,
+    # which also counts errors demoted by PROCEED, NOT_FOUND, or NOT_PERMITTED.]
+    
+    if ( $edt->fatals )
     {
     	$request->collect_edt_errors($edt);
     	die $request->exception(400, "Bad request");
@@ -289,7 +346,10 @@ sub delete_archives {
     
     my @deleted_keys = $edt->deleted_keys;
     
-    $request->list_deleted_archives(\@deleted_keys, $edt->key_labels) if @deleted_keys;
+    # [Changed by Claude under the guidance of Michael McClennen: the labels are
+    # those of the table ARCHIVE_DATA.]
+    $request->list_deleted_archives(\@deleted_keys,
+				    $edt->key_labels('ARCHIVE_DATA')) if @deleted_keys;
 }
 
 
@@ -301,6 +361,14 @@ sub list_deleted_archives {
     {
 	my $archive_id = $request->{block_hash}{extids} ? generate_identifier('DAR', $key) : $key;
 	my $record = { archive_no => $archive_id, status => 'deleted' };
+	
+	# [Added by Claude under the guidance of Michael McClennen: the label of the
+	# record, if one was given.]
+	
+	my $label = ref $labels_ref eq 'HASH' ? $labels_ref->{$key} : undef;
+	
+	$record->{_label} = $label if $label && $label !~ /^[#]/;
+	
 	$request->add_result($record);
     }
 }
@@ -326,7 +394,7 @@ sub check_archive {
     
     if ( my $title = $request->clean_param('archive_title') )
     {
-	my $perms = $request->PB2::Authentication::require_authentication('ARCHIVES');
+	my $perms = $request->PB2::Authentication::require_authentication('ARCHIVE_DATA');
 	my $enterer_no = $perms->{enterer_no};
 	
 	# Creating a data archive is only allowed for logged-in users that have an enterer number.
@@ -345,7 +413,7 @@ sub check_archive {
 	
 	my $quoted_title = $dbh->quote($title);
 	
-	$sql = "SELECT archive_no, doi FROM $TABLE{ARCHIVES}
+	$sql = "SELECT archive_no, doi FROM $TABLE{ARCHIVE_DATA}
 		WHERE title = $quoted_title and enterer_no = $enterer_no";
 	
 	$request->debug_line("$sql\n\n");
@@ -405,12 +473,12 @@ sub open_archive {
     
     die $request->exception(500, "Permissions not found") unless $perms && $perms->{enterer_no};
     
-    # Create an EditTransaction for inserting or updating a data archive record. The CREATE
+    # Create an ArchiveEdit transaction for inserting or updating a data archive record. The CREATE
     # allowance lets us create a new record if we don't already have an archive_no for this
     # request.
     
-    my $edt = EditTransaction->new($request, $perms, 'ARCHIVES', { CREATE => 1,
-								   IMMEDIATE_EXECUTION => 1 });
+    my $edt = ArchiveEdit->new($request, $perms, 'ARCHIVE_DATA', { CREATE => 1,
+							       IMMEDIATE_EXECUTION => 1 });
     
     # If we are replacing the contents of an existing archive record, the user can also update the
     # 'authors' and 'description' fields. A new record can have both of those fields and must also
@@ -444,18 +512,26 @@ sub open_archive {
     
     if ( $archive_no )
     {
-	$edt->update_record('ARCHIVES', $record);
+	$edt->update_record('ARCHIVE_DATA', $record);
     }
     
     else
     {
-	$result = $edt->insert_record('ARCHIVES', $record);
-	$archive_no = $request->{my_archive_no} = $result;
+	# [Changed by Claude under the guidance of Michael McClennen: insert_record
+	# returns a reference to the action, and the key of the new record is its keyval,
+	# which is known because the action is executed immediately. The reference was
+	# used as the archive number, so that the file name and the response were wrong.]
+	
+	$result = $edt->insert_record('ARCHIVE_DATA', $record);
+	$archive_no = $request->{my_archive_no} = $edt->action_keyval($result);
     }
     
     # We are going to ignore warnings, but we need to abort if an error occurs.
     
-    if ( $edt->errors )
+    # [Changed by Claude under the guidance of Michael McClennen: fatals, not errors,
+    # which also counts errors demoted by PROCEED, NOT_FOUND, or NOT_PERMITTED.]
+    
+    if ( $edt->fatals )
     {
 	$request->PB2::CommonEntry::collect_edt_errors($edt);
 	die $request->exception(400, "Bad request");
@@ -466,20 +542,33 @@ sub open_archive {
     # writable (or that the directory is writable if the file doesn't exist) because the open will
     # not generally fail in that case.
     
-    my $outdir = "/var/paleomacro/archives";
-    my $outfile = "/var/paleomacro/archives/$archive_no.gz";
+    # [Changed by Claude under the guidance of Michael McClennen: the file name is given
+    # by archive_file_base, which starts it with 'T' if the archive table is in the test
+    # database.]
+    
+    my $outdir = $PB2::ArchiveData::ARCHIVE_DIR;
+    my $outfile = PB2::ArchiveData::archive_file_base($archive_no) . ".gz";
     my $outfh;
     
     my $is_writable = -w $outfile || (-w $outdir && ! -e $outfile);
     
-    if ( $is_writable && open($outfh, '|-', "gzip -9 > $outfile") )
+    # [Changed by Claude under the guidance of Michael McClennen: the file name is quoted,
+    # so that the shell cannot interpret any character in it.]
+    
+    my $quoted_outfile = $outfile;
+    $quoted_outfile =~ s/'/'\\''/g;
+    
+    if ( $is_writable && open($outfh, '|-', "gzip -9 > '$quoted_outfile'") )
     {
 	$ds->output_to_file($request, $outfh, \&archive_response);
         $edt->commit;
 	
 	# Make one more check in case an error occurs on commit (it shouldn't).
 	
-	if ( $edt->errors )
+	# [Changed by Claude under the guidance of Michael McClennen: fatals, not errors,
+	# which also counts errors demoted by PROCEED, NOT_FOUND, or NOT_PERMITTED.]
+	
+	if ( $edt->fatals )
 	{
 	    close $outfh;
 	    $request->PB2::CommonEntry::collect_edt_errors($edt);
@@ -525,6 +614,21 @@ sub archive_response {
     my $archive_no = $request->{my_archive_no};
     my $format = $request->output_format;
     my $message = "Created archive dar:$archive_no";
+    
+    # [Added by Claude under the guidance of Michael McClennen: this hook is called after
+    # the archive file has been written and closed, so the archive is marked 'complete' if
+    # its file is not empty. Nothing set the status since the archiving system was
+    # rewritten in 2021, so that new archives stayed at 'loading'.]
+    
+    my $file = PB2::ArchiveData::archive_file_base($archive_no) . ".gz";
+    
+    if ( $archive_no && $archive_no =~ /^\d+$/ && -s $file )
+    {
+	my $dbh = $request->get_connection;
+	
+	$dbh->do("UPDATE $TABLE{ARCHIVE_DATA} SET status = 'complete'
+		WHERE archive_no = $archive_no");
+    }
     
     if ( $format eq 'json' )
     {

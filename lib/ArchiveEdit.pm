@@ -20,10 +20,18 @@ with 'EditTransaction::Mod::PaleoBioDB';
 use namespace::clean;
 
 
+# The tables written by this module, including those written through MatrixBase and by
+# the data service operations that use it. The pe2 tests switch every one of them to the
+# test database with PBDBTester::select_module_tables, so a table written by new code
+# must be added here. [Added by Claude under the guidance of Michael McClennen]
+
+our (@MODULE_WRITES) = qw(ARCHIVE_DATA);
+
+
 {
     ArchiveEdit->register_conditions(
 	C_ARCHIVE_HAS_DOI => "Allow 'ARCHIVE_HAS_DOI' in order to alter or delete a record with an assigned DOI",
-	E_IMMUTABLE => "An archive that has a DOI assigned is immutable except for the description".);
+	E_IMMUTABLE => "An archive that has a DOI assigned is immutable except for the description");  # [Changed by Claude under the guidance of Michael McClennen: a stray '.' here was a syntax error]
     
     ArchiveEdit->register_allowances('ARCHIVE_HAS_DOI');
 }
@@ -55,7 +63,13 @@ sub validate_action {
 	
 	if ( defined $record->{doi} )
 	{
-	    if ( $current && $current->{doi} && $current->{doi} eq $record->{doi} )
+	    # [Changed by Claude under the guidance of Michael McClennen: an empty value is the same
+	    # as no doi, so a non-administrator may submit an empty doi for an archive that has
+	    # none.]
+	    
+	    my $current_doi = $current ? $current->{doi} // '' : '';
+	    
+	    if ( $record->{doi} eq $current_doi )
 	    {
 		# Do nothing if the value is not being changed.
 	    }
@@ -78,8 +92,16 @@ sub validate_action {
 	{
 	    my $check_admin;
 	    
+	    # [Changed by Claude under the guidance of Michael McClennen: the field that holds the
+	    # primary key is skipped, since it identifies the record rather than changing it.]
+	    
+	    my $keycol = $action->keycol;
+	    my $keyfield = $action->keyfield;
+	    
 	    foreach my $key ( keys %$record )
 	    {
+		next if $key eq $keycol || $key eq $keyfield;
+		
 		$check_admin = 1 unless $key =~ /^description$|^doi$|^_/;
 	    }
 	    

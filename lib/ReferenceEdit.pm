@@ -21,7 +21,7 @@ use ReferenceMatch qw(ref_similarity parse_authorname);
 use Carp qw(carp croak);
 
 use ExternalIdent qw(generate_identifier);
-use TableDefs qw(%TABLE set_table_name set_table_group set_table_property set_column_property);
+use TableDefs qw(%TABLE);
 use CoreTableDefs;
 
 use Role::Tiny::With;
@@ -30,6 +30,14 @@ with 'EditTransaction::Mod::MariaDB';
 with 'EditTransaction::Mod::PaleoBioDB';
 
 use namespace::clean;
+
+
+# The tables written by this module, including those written through MatrixBase and by
+# the data service operations that use it. The pe2 tests switch every one of them to the
+# test database with PBDBTester::select_module_tables, so a table written by new code
+# must be added here. [Added by Claude under the guidance of Michael McClennen]
+
+our (@MODULE_WRITES) = qw(REFERENCE_DATA REFERENCE_AUTHORS REFERENCE_EDITORS);
 
 
 our (@CARP_NOT) = qw(EditTransaction);
@@ -47,26 +55,8 @@ our (@CARP_NOT) = qw(EditTransaction);
     
     ReferenceEdit->register_allowances('DUPLICATE', 'IGNORE-DUPLICATE', 'CAPITAL');
     
-    set_table_name(REFERENCE_DATA => 'refs');
-    set_table_name(REFERENCE_AUTHORS => 'ref_authors');
-    set_table_name(REFERENCE_SOURCES => 'ref_sources');
-    set_table_name(REFERENCE_EXTDATA => 'ref_external');
-    
-    set_table_group('references' => qw(REFERENCE_DATA REFERENCE_AUTHORS 
-				       REFERENCE_SOURCES REFERENCE_EXTDATA));
-    
-    set_table_property('REFERENCE_DATA', CAN_POST => 'AUTHORIZED');
-    set_table_property('REFERENCE_DATA', CAN_MODIFY => 'AUTHORIZED');
-    set_table_property('REFERENCE_DATA', CAN_DELETE => 'OWNER');
-    set_table_property('REFERENCE_DATA', REQUIRED_COLS => 'reftitle, publication_type, pubyr');
-    set_table_property('REFERENCE_DATA', SPECIAL_COLS => 
-		       'ts_created, ts_modified, authorizer_no, enterer_no, modifier_no');
-    set_column_property('REFERENCE_DATA', 'reference_no', EXTID_TYPE => 'REF');
-    
-    set_table_property(REFERENCE_EXTDATA => CAN_POST => 'AUTHORIZED');
-    set_table_property(REFERENCE_EXTDATA => CAN_MODIFY => 'AUTHORIZED');
-    set_table_property(REFERENCE_TEMPDATA => CAN_MODIFY => 'AUTHORIZED');
-    set_table_property(REFERENCE_TEMPDATA => REQUIRED_COLS => 'source');
+    # [Changed by Claude under the guidance of Michael McClennen: the table definitions that
+    # were here have been moved to CoreTableDefs.pm.]
 }
 
 
@@ -118,8 +108,11 @@ sub validate_action {
     
     if ( exists $record->{publication_type} && ! $record->{publication_type} )
     {
+	# [Changed by Claude under the guidance of Michael McClennen: this commented-out query
+	# uses the REFERENCE_DATA table instead of the table name 'refs'.]
+	
 	# my $dbh = $edt->dbh;
-	# my $sql = "SELECT publication_type FROM refs WHERE $keyexpr";
+	# my $sql = "SELECT publication_type FROM $TABLE{REFERENCE_DATA} WHERE $keyexpr";
 	
 	# $edt->debug_line("$sql\n") if $edt->debug_mode;
 	
@@ -157,9 +150,14 @@ sub validate_action {
 	
 	my (@authorname, @authorfirst, @authorlast);
 	
+	# [Changed by Claude under the guidance of Michael McClennen: each string in a
+	# list is split on semicolons, as a single string is. The data service always
+	# passes a list, so a string of names separated by semicolons was taken as a
+	# single name.]
+	
 	if ( ref $author_list eq 'ARRAY' )
 	{
-	    @authorname = $author_list->@*;
+	    @authorname = map { ref $_ ? $_ : split /\s*;\s*/ } $author_list->@*;
 	}
 	
 	elsif ( ref $author_list )
@@ -322,19 +320,26 @@ sub validate_action {
     
     # Handle the editor names, if any.
     
-    if ( exists $record->{editors} )
+    # [Changed by Claude under the guidance of Michael McClennen: an 'editors' value that is
+    # neither a string nor a list of strings is reported as E_FORMAT, the same as for
+    # 'authors'. It threw an exception before.]
+    
+    if ( ref $record->{editors} && ref $record->{editors} ne 'ARRAY' )
+    {
+	$edt->add_condition('E_FORMAT', 'editors', 'must be a string or an array of strings');
+    }
+    
+    elsif ( exists $record->{editors} )
     {
 	my $editor_list = $record->{editors};
 	my (@editorname, @editorfirst, @editorlast);
 	
+	# [Changed by Claude under the guidance of Michael McClennen: each string in a
+	# list is split on semicolons, as for the authors.]
+	
 	if ( ref $editor_list eq 'ARRAY' )
 	{
-	    @editorname = $editor_list->@*;
-	}
-	
-	elsif ( ref $editor_list )
-	{
-	    croak "The value of 'editors' must be a listref or a scalar";
+	    @editorname = map { ref $_ ? $_ : split /\s*;\s*/ } $editor_list->@*;
 	}
 	
 	else
@@ -428,7 +433,10 @@ sub validate_action {
     
     # Handle the page number(s).
     
-    if ( $record->{pages} =~ /(.*)\s*-\s*(.*)/ )
+    # [Changed by Claude under the guidance of Michael McClennen: spaces around the dash, and
+    # at either end, are not kept in the page numbers.]
+    
+    if ( $record->{pages} =~ /^\s*(.*?)\s*-\s*(.*?)\s*$/ )
     {
 	$record->{firstpage} = $1;
 	$record->{lastpage} = $2;
@@ -519,44 +527,56 @@ sub after_action {
     if ( $operation eq 'replace' || $operation eq 'delete' ||
 	 ($operation eq 'update' && exists $record->{n_authors}) )
     {
-	my $sql = "DELETE FROM $TABLE{REFERENCE_AUTHORS} WHERE $keyexpr";
+	# [Changed by Claude under the guidance of Michael McClennen: the rows to be deleted are
+	# read before deleting them, so that the deletion can be logged with a statement that
+	# would put them back. They were read afterward, so they were never found.]
 	
-	$edt->debug_line("$sql\n\n");
-				    
-	$result = $dbh->do($sql);
+	my $old_rows;
 	
 	if ( $tableinfo->{LOG_CHANGES} )
 	{
-	    $result = $dbh->selectall_arrayref("SELECT * FROM $TABLE{REFERENCE_AUTHORS}
+	    $old_rows = $dbh->selectall_arrayref("SELECT * FROM $TABLE{REFERENCE_AUTHORS}
 			WHERE $keyexpr", { Slice => { } });
+	}
 	
-	    if ( ref $result eq 'ARRAY' && @$result )
-	    {
-		$edt->log_aux_event('delete', 'REFERENCE_AUTHORS', $sql,
-				    "reference_no = '$keyval'", $result);
-	    }
+	my $sql = "DELETE FROM $TABLE{REFERENCE_AUTHORS} WHERE $keyexpr";
+	
+	$edt->debug_line("$sql\n\n");
+	
+	$result = $dbh->do($sql);
+	
+	if ( ref $old_rows eq 'ARRAY' && @$old_rows )
+	{
+	    $edt->log_aux_event('delete', 'REFERENCE_AUTHORS', $sql,
+				"reference_no = '$keyval'", $old_rows);
 	}
     }
     
     if ( $operation eq 'replace' || $operation eq 'delete' ||
 	 ($operation eq 'update' && exists $record->{n_editors}) )
     {
+	# [Changed by Claude under the guidance of Michael McClennen: the rows to be deleted are
+	# read before deleting them, so that the deletion can be logged with a statement that
+	# would put them back. They were read afterward, so they were never found.]
+	
+	my $old_rows;
+	
+	if ( $tableinfo->{LOG_CHANGES} )
+	{
+	    $old_rows = $dbh->selectall_arrayref("SELECT * FROM $TABLE{REFERENCE_EDITORS}
+			WHERE $keyexpr", { Slice => { } });
+	}
+	
 	my $sql = "DELETE FROM $TABLE{REFERENCE_EDITORS} WHERE $keyexpr";
 	
 	$edt->debug_line("$sql\n\n");
 	
 	$result = $dbh->do($sql);
 	
-	if ( $tableinfo->{LOG_CHANGES} )
+	if ( ref $old_rows eq 'ARRAY' && @$old_rows )
 	{
-	    $result = $dbh->selectall_arrayref("SELECT * FROM $TABLE{REFERENCE_EDITORS}
-			WHERE $keyexpr", { Slice => { } });
-	
-	    if ( $tableinfo->{LOG_CHANGES} && ref $result eq 'ARRAY' && @$result )
-	    {
-		$edt->log_aux_event('delete', 'REFERENCE_EDITORS', $sql,
-				    "reference_no = '$keyval'", $result);
-	    }
+	    $edt->log_aux_event('delete', 'REFERENCE_EDITORS', $sql,
+				"reference_no = '$keyval'", $old_rows);
 	}
     }
     
@@ -680,15 +700,13 @@ sub my_duplicate_check {
     my @matches;
     
     # Start by matching against the reftitle and pubtitle fields with a pubyr
-    # filter.  If a DOI is provided, use that for the initial search as well.
-    # But if the search returns no results, try it again without the DOI.
+    # filter.
+    # 
+    # [Changed by Claude under the guidance of Michael McClennen: the query was done a
+    # second time if a DOI was given and nothing matched. But my_reftitle_query does not use
+    # the DOI, so the second query was the same as the first.]
     
-    @matches = $edt->my_reftitle_query($attrs, { doi => 1 });
-    
-    if ( !@matches && $attrs->{doi} )
-    {
-	@matches = $edt->my_reftitle_query($attrs, { });
-    }
+    @matches = $edt->my_reftitle_query($attrs, { });
     
     # If we can't find any matches at all, try again with just the DOI and see
     # if we get any hits.
@@ -697,7 +715,10 @@ sub my_duplicate_check {
     {
 	my $quoted = $dbh->quote($attrs->{doi});
 	
-	my $sql = "SELECT reference_no FROM refs WHERE doi=$quoted";
+	# [Changed by Claude under the guidance of Michael McClennen: this used the table name
+	# 'refs' instead of the REFERENCE_DUPLICATE_SEARCH table.]
+	
+	my $sql = "SELECT reference_no FROM $TABLE{REFERENCE_DUPLICATE_SEARCH} WHERE doi=$quoted";
 	
 	@matches = grep { $_ } map { $_->{reference_no} } $edt->my_sql_query($dbh, $sql);
     }
@@ -745,15 +766,30 @@ sub my_reftitle_query {
 	$having = "score > 0";
     }
     
+    # [Added by Claude under the guidance of Michael McClennen: if neither title was given,
+    # there is nothing to match. The query below would be malformed.]
+    
+    else
+    {
+	return;
+    }
+    
     my $pubyr_quoted = $dbh->quote($attrs->{pubyr});
     
+    # [Changed by Claude under the guidance of Michael McClennen: the search uses
+    # REFERENCE_DUPLICATE_SEARCH, which is the same table as REFERENCE_DATA except when
+    # testing. See CoreTableDefs.pm.]
+    
     my $sql = "SELECT r.*, $fulltext
-		FROM $TABLE{REFERENCE_DATA} as r
+		FROM $TABLE{REFERENCE_DUPLICATE_SEARCH} as r
 		WHERE r.pubyr = $pubyr_quoted
 		HAVING $having";
     
+    # [Changed by Claude under the guidance of Michael McClennen: this commented-out query
+    # searches REFERENCE_DUPLICATE_SEARCH, like the one above.]
+    
     # my $sql = "SELECT r.*, $fulltext
-    # 		FROM $TABLE{REFERENCE_DATA} as r
+    # 		FROM $TABLE{REFERENCE_DUPLICATE_SEARCH} as r
     # 		     join $TABLE{REFERENCE_SEARCH} as rs using (reference_no)
     # 		WHERE r.pubyr = $pubyr_quoted
     # 		HAVING $having";

@@ -94,12 +94,22 @@ sub new {
     
     # If a class was specified, load corresponding module if it was not already loaded.
     
-    if ( $edt_class != 'EditTransaction' && ! $edt_class->isa('EditTransaction') )
+    # [Changed by Claude under the guidance of Michael McClennen: this used '!=', which compares
+    # numerically, so the module was never loaded]
+    
+    if ( $edt_class ne 'EditTransaction' && ! $edt_class->isa('EditTransaction') )
     {
 	my $class = $edt_class;
 	$class =~ s{::}{/}g;
 	
-	require "${class}.pm";
+	# If the module cannot be found, the check below reports that the class is not a subclass
+	# of EditTransaction. Any other error in loading it is rethrown. [Changed by Claude
+	# under the guidance of Michael McClennen]
+	
+	unless ( eval { require "${class}.pm"; 1 } )
+	{
+	    die $@ unless $@ =~ /^Can't locate \Q${class}.pm\E in \@INC/;
+	}
     }
     
     # Make sure this class actually is a subclass of EditTransaction.
@@ -164,7 +174,11 @@ sub connect_to_database {
     
     my $dbconf = configData('Database');
     
-    unless ( $ENV{PWD} =~ qr{^/var/paleomacro/pbapi} )
+    # [Changed by Claude under the guidance of Michael McClennen: this checked whether PWD
+    # started with /var/paleomacro/pbapi, but PWD is not set when a command is run in the
+    # container without a shell. Docker creates the file /.dockerenv in every container.]
+    
+    unless ( -e '/.dockerenv' )
     {
 	$dbconf->{host} = '127.0.0.1';
     }
@@ -174,8 +188,10 @@ sub connect_to_database {
     eval {
 	$dbh = connectDB("config.yml");
 	$dbh->do('SET @@SQL_MODE = CONCAT(@@SQL_MODE, ",STRICT_TRANS_TABLES")');
-	$dbh->do('SET CHARACTER SET utf8');
-	$dbh->do('SET NAMES utf8');
+	# The connection uses utf8mb4, as the application's connections do by default, so that
+	# four-byte characters can be tested. [Changed by Claude under the guidance of Michael McClennen]
+	$dbh->do('SET CHARACTER SET utf8mb4');
+	$dbh->do('SET NAMES utf8mb4');
 	init_table_names(configData, 1);
     };
     
@@ -2199,7 +2215,7 @@ sub clear_table {
     
     my $dbh = $T->dbh;
     
-    my $tablename = $T->get_table_name($table);
+    my $tablename = $T->test_table_name($table);  # [Changed by Claude under the guidance of Michael McClennen]
     
     my $label = "cleared table $table";
     
@@ -2243,7 +2259,31 @@ sub get_table_name {
     my $tableinfo = $T->{edt_class}->table_info_ref($specifier, $T->{dbh}) ||
 	croak "unknown table '$specifier'";
     
-    return $tableinfo->{QUOTED_NAME} || croak "could not determine table name";
+    return $T->{edt_class}->quoted_table_name($specifier) || croak "could not determine table name";  # Changed by Claude under the guidance of Michael McClennen: QUOTED_NAME dropped, quoted_table_name used instead
+}
+
+
+# test_table_name ( table_specifier )
+# 
+# Return the name of the specified table, the same as 'get_table_name', but throw an exception
+# unless the table is in the test database. This is used by the subroutines that modify tables,
+# because the main database may contain real data. [Added by Claude under the guidance of
+# Michael McClennen]
+
+sub test_table_name {
+    
+    my $T = ref $_[0] && $_[0]->isa('EditTester') ? shift @_ : $LAST_TESTER;
+    
+    my $specifier = shift @_;
+    
+    my $tablename = $T->get_table_name($specifier);
+    
+    unless ( $TEST_DB && $tablename =~ /^`?\Q$TEST_DB\E`?[.]/ )
+    {
+	croak "refusing to modify '$tablename' for '$specifier', because it is not in the test database";
+    }
+    
+    return $tablename;
 }
 
 
@@ -2268,9 +2308,10 @@ sub sql_command {
     
     my $dbh = $T->dbh;
     
-    # Substitute any table specifiers with with the corresponding table names.
+    # Substitute any table specifiers with with the corresponding table names. Each of them
+    # must be in the test database. [Changed by Claude under the guidance of Michael McClennen]
     
-    $sql =~ s/<<([\w_-]+)>>/$T->get_table_name($1)/ge;
+    $sql =~ s/<<([\w_-]+)>>/$T->test_table_name($1)/ge;
     
     local $Test::Builder::Level = $Test::Builder::Level + 1;
     
@@ -2459,7 +2500,7 @@ sub _ok_record_count {
     my $tableinfo = $T->{edt_class}->table_info_ref($table, $dbh) ||
 	croak "unknown table '$table'";
     
-    my $tablename = $tableinfo->{QUOTED_NAME} || croak "could not determine table name";
+    my $tablename = $T->{edt_class}->quoted_table_name($table) || croak "could not determine table name";  # Changed by Claude under the guidance of Michael McClennen: QUOTED_NAME dropped, quoted_table_name used instead
     
     # If the given expression is a single decimal number, assume it is a key.
     
@@ -2643,7 +2684,7 @@ sub fetch_records {
     my $tableinfo = $T->{edt_class}->table_info_ref($table, $dbh) ||
 	croak "unknown table '$table'";
     
-    my $tablename = $tableinfo->{QUOTED_NAME} || croak "could not determine table name";
+    my $tablename = $T->{edt_class}->quoted_table_name($table) || croak "could not determine table name";  # Changed by Claude under the guidance of Michael McClennen: QUOTED_NAME dropped, quoted_table_name used instead
     
     my $label = "fetch_records had a nonempty result";
     

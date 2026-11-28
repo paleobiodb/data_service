@@ -13,7 +13,7 @@ package EditTransaction::IActions;
 use strict;
 
 use Switch::Plain;
-use Scalar::Util qw(weaken reftype);
+use Scalar::Util qw(weaken reftype blessed);  # blessed added by Claude under the guidance of Michael McClennen
 use List::Util qw(any);
 use Carp qw(carp croak);
 
@@ -54,11 +54,12 @@ no warnings 'uninitialized';
 #                     this operation only, the record may be a primary key value instead
 #                     of a hashref.
 #   
-#   delete_cleanup    Delete all records in the specified database table that match a
-#                     specified SQL expression, except for those records that were
-#                     inserted, replaced, or updated during the current transaction.
-#                     This can be used to replace an entire set of records with the
-#                     ones specified in this transaction.
+# [delete_cleanup commented out by Claude under the guidance of Michael McClennen]
+# #   delete_cleanup    Delete all records in the specified database table that match a
+# #                     specified SQL expression, except for those records that were
+# #                     inserted, replaced, or updated during the current transaction.
+# #                     This can be used to replace an entire set of records with the
+# #                     ones specified in this transaction.
 # 
 # The table must be specified as a table reference from the Tables module rather than as an actual
 # table name.
@@ -339,7 +340,7 @@ sub add_child_action {
 	$parent = shift @params;
 	
 	croak "bad reference $parent: must be of class EditTransaction::Action"
-	    unless $parent->isa('EditTransaction::Action');
+	    unless blessed $parent && $parent->isa('EditTransaction::Action');  # [Changed by Claude under the guidance of Michael McClennen]
     }
     
     else
@@ -362,6 +363,13 @@ sub add_child_action {
     
     $parent->add_child($child);
     
+    # The child action is given a new label based on its parent's label. Register that
+    # label as a reference to the child, so that the reference returned below can be used.
+    # [Changed by Claude under the guidance of Michael McClennen]
+    
+    $edt->{action_ref}{'&' . $child->label} = $child;
+    weaken $edt->{action_ref}{'&' . $child->label};
+    
     # Because this action is a child of an authorized action, it is assumed to
     # be authorized.
 
@@ -374,7 +382,7 @@ sub add_child_action {
 	eval {
 	    $edt->validate_action($child, $op, $table_specifier);
 	    
-	    if ( $child->can_proceed )
+	    if ( $child->can_proceed && $child->validation_status ne 'PENDING' )  # [Changed by Claude under the guidance of Michael McClennen]
 	    {
 		$edt->validate_against_schema($child, $op, $table_specifier);
 	    }
@@ -405,13 +413,13 @@ sub add_child_action {
 # completed    Return completed actions
 # pending      Return all actions that have been registered but not completed
 # executed     Return all actions that were executed successfully
-# notex        Return all actions that were skipped, abandoned, or failed
+# unexecuted   Return all actions that were skipped, abandoned, or failed  [Changed by Claude under the guidance of Michael McClennen: was 'notex']
 # failed       Return all actions that failed
 # skipped      Return all actions that were skipped
 # blocked      Return all actions that were blocked
 
 our (%STATUS_SELECTOR) = (all => 1, completed => 1, pending => 1, executed => 1,
-			  notex => 1, blocked => 1, failed => 1, skipped => 1);
+			  unexecuted => 1, blocked => 1, failed => 1, skipped => 1);  # [Changed by Claude under the guidance of Michael McClennen: was 'notex']
 
 our (%STATUS_LABEL) = (insert => 'inserted', update => 'updated',
 		       replace => 'replaced', delete => 'deleted');

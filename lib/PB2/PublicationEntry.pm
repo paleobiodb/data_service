@@ -11,7 +11,10 @@ package PB2::PublicationEntry;
 
 use strict;
 
-use PbdbEdit;
+# [Changed by Claude under the guidance of Michael McClennen: the table specifier
+# PUBLICATIONS is now PUBLICATION_DATA.]
+
+use PBDBEdit;  # [Changed by Claude under the guidance of Michael McClennen: PbdbEdit was merged into PBDBEdit]
 use TableDefs qw(%TABLE);
 use ExternalIdent qw(generate_identifier VALID_IDENTIFIER);
 use TableData qw(complete_ruleset);
@@ -53,20 +56,25 @@ sub initialize {
     
     # Rulesets for entering and updating data.
     
+    # [Changed by Claude under the guidance of Michael McClennen: these rules allow empty
+    # values, so that the empty string or null in a request body reaches the data entry
+    # code under the field's own name. parse_body_records used to fill in empty values
+    # itself, under the name they were given by, and dropped null values.]
+    
     $ds->define_ruleset('1.2:pubs:entry' =>
-	{ param => '_label', valid => ANY_VALUE },
+	{ param => '_label', allow_empty => 1, valid => ANY_VALUE },
 	    "This parameter is only necessary in body records, and then only if",
 	    "more than one record is included in a given request. This allows",
 	    "you to associate any returned error messages with the records that",
 	    "generated them. You may provide any non-empty value.",
-	{ optional => '_operation', valid => ANY_VALUE },
+	{ optional => '_operation', allow_empty => 1, valid => ANY_VALUE },
 	    "You may provide a value for this attribute in any record",
 	    "submitted to this data service. This specifies the operation.",
 	    "to be performed using this record, overriding the automatic",
 	    "determination. The main use of this field is with the value 'delete',",
 	    "which causes this record to be deleted from the database.",
 	{ ignore => 'password' },
-	{ param => 'pub_no', valid => VALID_IDENTIFIER('PUB'), alias => ['pub_id' ,'oid' ] },
+	{ param => 'pub_no', allow_empty => 1, valid => VALID_IDENTIFIER('PUB'), alias => ['pub_id' ,'oid' ] },
 	    "The identifier of the official publication record to be updated. If it is",
 	    "empty, a new record will be created. You can also use the alias B<C<pub_id>>.");
     
@@ -80,15 +88,31 @@ sub initialize {
 	">>The body of this request must be either a single JSON object, or an array of",
 	"JSON objects, or else a single record in C<application/x-www-form-urlencoded> format.",
 	"The fields in each record must be as specified below. If no specific documentation is given",
-	"the value must match the corresponding column in the C<B<$TABLE{PUBLICATIONS}>> table",
+	"the value must match the corresponding column in the C<B<$TABLE{PUBLICATION_DATA}>> table",
 	"in the database.",
 	{ allow => '1.2:pubs:entry' });
+    
+    # [Added by Claude under the guidance of Michael McClennen: the records to delete may
+    # be given in the request body, with this ruleset, if no identifiers are given in the
+    # URL. The identifier in the delete ruleset is optional for that reason.]
+    
+    # [Changed by Claude under the guidance of Michael McClennen: these rules allow empty
+    # values, so that the empty string or null in a request body reaches the data entry
+    # code under the field's own name. parse_body_records used to fill in empty values
+    # itself, under the name they were given by, and dropped null values.]
+    
+    $ds->define_ruleset('1.2:pubs:delete_body' =>
+	{ param => 'pub_id', allow_empty => 1, valid => VALID_IDENTIFIER('PUB'), alias => 'pub_no' },
+	    "The identifier of a record to be deleted.",
+	{ optional => '_label', allow_empty => 1, valid => ANY_VALUE },
+	    "You may provide a label for each record, which will be included with any",
+	    "errors or warnings generated from it.");
     
     $ds->define_ruleset('1.2:pubs:delete' =>
 	">>The following parameter may be given either in the URL or in",
 	"the request body. Either way, you may specify more than one value,",
 	"as a comma-separated list.",
-	{ param => 'pub_id', valid => VALID_IDENTIFIER('PUB'), list => ',', alias => 'pub_no' },
+	{ optional => 'pub_id', valid => VALID_IDENTIFIER('PUB'), list => ',', alias => 'pub_no' },
 	    "The identifier(s) of the official publication record(s) to delete.",
 	{ optional => 'allow', valid => '1.2:pubs:allowances', list => ',' },
 	    "Allow the operation to proceed with certain conditions or properties.",
@@ -97,7 +121,7 @@ sub initialize {
     
     my $dbh = $ds->get_connection;
     
-    complete_ruleset($ds, $dbh, '1.2:pubs:entry', 'PUBLICATIONS');
+    complete_ruleset($ds, $dbh, '1.2:pubs:entry', 'PUBLICATION_DATA');
 }
 
 
@@ -116,7 +140,7 @@ sub update_publications {
     my $allowances = { };
     
     my $main_params = $request->get_main_params($allowances);
-    my $perms = $request->require_authentication('PUBLICATIONS');
+    my $perms = $request->require_authentication('PUBLICATION_DATA');
     
     # Then decode the body, and extract input records from it. If an error occured, return an
     # HTTP 400 result. For now, we will look for the global parameters under the key 'all'.
@@ -128,17 +152,17 @@ sub update_publications {
 	die $request->exception(400, "Bad data");
     }
     
-    # If we get here without any errors being detected so far, create a new PbdbEdit object to
+    # If we get here without any errors being detected so far, create a new PBDBEdit object to
     # handle this operation.
     
-    my $edt = PbdbEdit->new($request, $perms, 'PUBLICATIONS', $allowances);
+    my $edt = PBDBEdit->new($request, $perms, 'PUBLICATION_DATA', $allowances);
     
     # Now go through the records and handle each one in turn. This will check every record and
     # queue them up for insertion and/or updating.
     
     foreach my $r (@records)
     {
-	$edt->process_record('PUBLICATIONS', $r);
+	$edt->process_record('PUBLICATION_DATA', $r);
     }
     
     # If no errors have been detected so far, execute the queued actions inside a database
@@ -151,7 +175,10 @@ sub update_publications {
     
     $request->collect_edt_warnings($edt);
     
-    if ( $edt->errors )
+    # [Changed by Claude under the guidance of Michael McClennen: fatals, not errors,
+    # which also counts errors demoted by PROCEED, NOT_FOUND, or NOT_PERMITTED.]
+    
+    if ( $edt->fatals )
     {
     	$request->collect_edt_errors($edt);
     	die $request->exception(400, "Bad request");
@@ -176,11 +203,19 @@ sub update_publications {
     
     my @deleted_keys = $edt->deleted_keys;
     
-    $request->list_deleted_publications(\@deleted_keys, $edt->key_labels) if @deleted_keys;
+    # [Changed by Claude under the guidance of Michael McClennen: the labels are
+    # those of the table PUBLICATION_DATA.]
+    $request->list_deleted_publications(\@deleted_keys,
+					$edt->key_labels('PUBLICATION_DATA'))
+	if @deleted_keys;
     
     my @existing_keys = ($edt->inserted_keys, $edt->updated_keys, $edt->replaced_keys);
     
-    $request->list_updated_publications($dbh, \@existing_keys, $edt->key_labels) if @existing_keys;
+    # [Changed by Claude under the guidance of Michael McClennen: the labels are
+    # those of the table PUBLICATION_DATA.]
+    $request->list_updated_publications($dbh, \@existing_keys,
+					$edt->key_labels('PUBLICATION_DATA'))
+	if @existing_keys;
 }
 
 
@@ -209,7 +244,7 @@ sub list_updated_publications {
     # Generate the main query.
     
     $request->{main_sql} = "
-	SELECT $calc pub.* FROM $TABLE{PUBLICATIONS} as pub
+	SELECT $calc pub.* FROM $TABLE{PUBLICATION_DATA} as pub
 	WHERE pub.pub_no in ($key_list)
 	ORDER BY pub.pub_no";
     
@@ -233,9 +268,18 @@ sub delete_publications {
     
     my $dbh = $request->get_connection;
     
-    # Get the publications to delete from the URL paramters. This operation takes no body.
+    # Get the publications to delete from the URL parameters. [Changed by Claude under the
+    # guidance of Michael McClennen: if there are none, the records to delete are read
+    # from the request body.]
     
     my (@id_list) = $request->clean_param_list('pub_id');
+    
+    unless ( @id_list )
+    {
+	@id_list = $request->parse_body_records({ }, '1.2:pubs:delete_body');
+	
+	die $request->exception(400, "Bad request") if $request->errors;
+    }
     
     # Check for any allowances.
     
@@ -246,38 +290,52 @@ sub delete_publications {
 	$allowances->{$_} = 1 foreach @allowance;
     }
     
-    # Determine our authentication info, and then create an PbdbEdit object.
+    # Determine our authentication info, and then create a PBDBEdit object.
     
-    my $perms = $request->require_authentication('PUBLICATIONS');
+    my $perms = $request->require_authentication('PUBLICATION_DATA');
     
-    my $edt = PbdbEdit->new($request, $perms, 'PUBLICATIONS', $allowances);
+    my $edt = PBDBEdit->new($request, $perms, 'PUBLICATION_DATA', $allowances);
 
     # Then go through the records and handle each one in turn.
     
     foreach my $id (@id_list)
     {
-	$edt->delete_record('PUBLICATIONS', $id);
+	$edt->delete_record('PUBLICATION_DATA', $id);
     }
 
-    # After the deletion(s) are done, adjust the auto_increment value of the table to one more
-    # than the new maximum pub_no, whatever that may be.
-    
-    $edt->do_sql("ALTER TABLE $TABLE{PUBLICATIONS} auto_increment=1");
-    
     # If no errors have been detected so far, execute the queued actions inside a database
     # transaction. If any errors occur during that process, the transaction will be automatically
     # rolled back. Otherwise, it will be automatically committed.
     
-    $edt->execute;
+    # [Changed by Claude under the guidance of Michael McClennen: commit, not execute,
+    # which left the transaction uncommitted, so that it was rolled back and nothing was
+    # deleted.]
+    
+    $edt->commit;
     
     # Now handle any errors or warnings that may have been generated.
     
     $request->collect_edt_warnings($edt);
     
-    if ( $edt->errors )
+    # [Changed by Claude under the guidance of Michael McClennen: fatals, not errors,
+    # which also counts errors demoted by PROCEED, NOT_FOUND, or NOT_PERMITTED.]
+    
+    if ( $edt->fatals )
     {
     	$request->collect_edt_errors($edt);
     	die $request->exception(400, "Bad request");
+    }
+    
+    # After the deletion(s) are done, adjust the auto_increment value of the table to one
+    # more than the new maximum pub_no, whatever that may be, so that publication numbers
+    # stay consecutive whenever possible. [Changed by Claude under the guidance of Michael
+    # McClennen: this is done after the transaction has been committed. It was queued with
+    # do_sql inside the transaction, and an ALTER TABLE statement commits the transaction
+    # implicitly.]
+    
+    if ( $edt->deleted_keys )
+    {
+	$dbh->do("ALTER TABLE $TABLE{PUBLICATION_DATA} auto_increment=1");
     }
     
     # Then return one result record for each deleted database record.
@@ -286,7 +344,11 @@ sub delete_publications {
     
     my @deleted_keys = $edt->deleted_keys;
     
-    $request->list_deleted_publications(\@deleted_keys, $edt->key_labels) if @deleted_keys;
+    # [Changed by Claude under the guidance of Michael McClennen: the labels are
+    # those of the table PUBLICATION_DATA.]
+    $request->list_deleted_publications(\@deleted_keys,
+					$edt->key_labels('PUBLICATION_DATA'))
+	if @deleted_keys;
 }
 
 
@@ -298,6 +360,14 @@ sub list_deleted_publications {
     {
 	my $pub_id =  $request->{block_hash}{extids} ? generate_identifier('PUB', $key) : $key;
 	my $record = { pub_no => $pub_id, status => 'deleted' };
+	
+	# [Added by Claude under the guidance of Michael McClennen: the label of the
+	# record, if one was given.]
+	
+	my $label = ref $labels_ref eq 'HASH' ? $labels_ref->{$key} : undef;
+	
+	$record->{_label} = $label if $label && $label !~ /^[#]/;
+	
 	$request->add_result($record);
     }
 }

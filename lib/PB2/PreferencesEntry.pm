@@ -60,13 +60,18 @@ sub initialize {
 	{ allow => '1.2:special_params' },
 	    "^You can also use any of the L<special parameters|node:special> with this request");
     
+    # [Changed by Claude under the guidance of Michael McClennen: these rules allow empty
+    # values, so that the empty string or null in a request body reaches the data entry
+    # code under the field's own name. parse_body_records used to fill in empty values
+    # itself, under the name they were given by, and dropped null values.]
+    
     $ds->define_ruleset('1.2:prefs:set_body' => 
 	">>If the method is PUT or POST, the  body of this request must be either a single JSON",
 	"object, or an array of",
 	"JSON objects, or else a single record in C<application/x-www-form-urlencoded> format.",
-	{ param => 'field', valid => ANY_VALUE },
+	{ param => 'field', allow_empty => 1, valid => ANY_VALUE },
 	    "The name of a preference to set, or a field whose default value we are setting.",
-	{ param => 'value', valid => ANY_VALUE },
+	{ param => 'value', allow_empty => 1, valid => ANY_VALUE },
 	    "The preference value or default field value to set.");
 }
 
@@ -107,7 +112,10 @@ sub set_preference {
 
     unless ( $person_no )
     {
-	return $request->exception(400, "Guest users cannot set preferences");
+	# [Changed by Claude under the guidance of Michael McClennen: the exception is
+	# thrown. It was returned, so that a guest got a 200 response.]
+
+	die $request->exception(400, "Guest users cannot set preferences");
     }
     
     my $qpers = $dbh->quote($person_no);
@@ -166,12 +174,16 @@ sub set_preference {
 	    
 	    if ( exists $new_prefs{$pref} )
 	    {
+		# [Changed by Claude under the guidance of Michael McClennen: the flag is
+		# reported as "$pref=yes", as a new flag is. It was reported as "$pref",
+		# which the output below skips.]
+
 		if ( defined $new_prefs{$pref} && $new_prefs{$pref} ne '' )
 		{
 		    push @new_list, $pref;
-		    push @set_list, $pref;
+		    push @set_list, "$pref=yes";
 		}
-		
+
 		# If $new_prefs{$pref} has an undefined or empty value, omit this
 		# preference from @new_list.
 
@@ -179,8 +191,12 @@ sub set_preference {
 		{
 		    push @set_list, "$pref=";
 		}
-		
-		delete $new_prefs{$1};
+
+		# [Changed by Claude under the guidance of Michael McClennen: the key is
+		# $pref. It was $1, left over from an earlier match, so a flag that was
+		# set again stayed in %new_prefs and was added a second time.]
+
+		delete $new_prefs{$pref};
 	    }
 	    
 	    # If no new value is set, retain the old value in @new_list.

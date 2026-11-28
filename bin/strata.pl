@@ -53,7 +53,12 @@ loadConfig($opt_config);
 
 my $dbconf = configData('Database');
 
-if ( $ENV{PWD} !~ qr{^/var/paleomacro/pbapi} )
+# [Changed by Claude under the guidance of Michael McClennen: whether this script is
+# running in the pbapi container is decided by the file /.dockerenv, which Docker creates
+# in every container. It was decided by $ENV{PWD}, which is set only by a shell, so the
+# test failed when the script was run by 'docker exec' or 'pbdb exec'.]
+
+if ( ! -e '/.dockerenv' )
 {
     $dbconf->{host} = '127.0.0.1';
 }
@@ -235,8 +240,11 @@ our (%no_bracket_code) = ( 'Australian Capital Territory' => 'ACT', 'New South W
 			   'Queensland' => 'QLD', 'Tasmania' => 'TAS', 'Victoria' => 'VIC',
 			   'Antarctica' => 'ATA' );
 
+# [Changed by Claude under the guidance of Michael McClennen: removed strat_name_refs,
+# which is obsolete. Nothing in this script updated it.]
+
 our (%is_table_name) = ( all => 1, views => 1,
-			 strat_names => 1, strat_name_attrs => 1, strat_name_refs => 1,
+			 strat_names => 1, strat_name_attrs => 1,
 			 strat_names_view => 1,
 			 strat_concepts => 1, strat_concept_ccs => 1, strat_concepts_view => 1,
 			 strat_opinions => 1, strat_opinion_refs => 1, strat_opinions_view => 1,

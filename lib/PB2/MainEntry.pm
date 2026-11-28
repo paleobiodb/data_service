@@ -87,7 +87,10 @@ sub initialize {
 			title => 'Check occurrence names before submission',
 			place => 21,
 			usage => ["/occs/checknames.json?name=Dascillus%20shandongianus"],
-			allow_method => 'GET,POST',
+			# [Changed by Claude under the guidance of
+			# Michael McClennen: PUT is accepted, as by
+			# every operation that takes body records.]
+			allow_method => 'GET,PUT,POST',
 			doc_template => 'entry_operation.tt',
 			role => 'PB2::CollectionEntry',
 			method => 'check_taxonomic_names',
@@ -215,7 +218,11 @@ sub initialize {
 			title => 'Delete existing collections',
 			place => 20,
 			usage => ["/colls/delete.json?id=1234"],
-			allow_method => 'GET,POST',
+			# [Changed by Claude under the guidance of
+			# Michael McClennen: PUT is accepted, as by
+			# every operation that takes body records,
+			# and DELETE, as by the other deletes.]
+			allow_method => 'GET,PUT,POST,DELETE',
 			tag => 'entry',
 			doc_template => 'operation.tt',
 			role => 'PB2::CollectionEntry',
@@ -297,7 +304,10 @@ sub initialize {
 			allow_method => 'GET,PUT,POST',
 			tag => 'entry',
 			doc_template => 'entry_operation.tt',
-			body_ruleset => '1.2:eduresources:addupdate_body',
+			# [Changed by Claude under the guidance of
+			# Michael McClennen: the ruleset is named
+			# '1.2:eduresources:bodyparams'.]
+			body_ruleset => '1.2:eduresources:bodyparams',
 			role => 'PB2::ResourceEntry',
 			method => 'update_resources',
 			arg => 'add',
@@ -314,10 +324,15 @@ sub initialize {
 		      list => 'entry/eduresources',
 		      place => 1 });
     
+    # [Changed by Claude under the guidance of Michael McClennen: the records must be in
+    # the request body. The URL accepts only the parameters of the operation itself.]
+    
     $ds2->extended_doc({ path => 'eduresources/addupdate' },
-	"You may provide the necessary parameters in the URL (with method C<B<GET>>)",
-	"or in the request body in JSON format (with method C<B<PUT>>). With the latter,",
-	"you may specify multiple records. Any records which specify an eduresource identifier",
+	"Provide the records in the request body in JSON format (with method",
+	"C<B<PUT>> or C<B<POST>>). You may specify multiple records. With method",
+	"C<B<GET>>, only the parameters C<B<id>> and C<B<status>> may be given, in",
+	"the URL, which allows an administrator to change the status of a record. Any",
+	"records which specify an eduresource identifier",
 	"will update the attributes of that record if you have permission to do so.",
 	"Otherwise, a new record will be created, owned by you.",
 	">By default, this operation returns the new or updated record(s).");
@@ -344,10 +359,15 @@ sub initialize {
 		      list => 'entry/eduresources',
 		      place => 1 });
     
+    # [Changed by Claude under the guidance of Michael McClennen: the records must be in
+    # the request body. The URL accepts only the parameters of the operation itself.]
+    
     $ds2->extended_doc({ path => 'eduresources/update' },
-	"You may provide the necessary parameters in the URL (with method C<B<GET>>)",
-	"or in the request body in JSON format (with method C<B<PUT>>). With the latter,",
-	"you may specify multiple records. All records must specify an eduresource identifier,",
+	"Provide the records in the request body in JSON format (with method",
+	"C<B<PUT>> or C<B<POST>>). You may specify multiple records. With method",
+	"C<B<GET>>, only the parameters C<B<id>> and C<B<status>> may be given, in",
+	"the URL, which allows an administrator to change the status of a record. All",
+	"records must specify an eduresource identifier,",
 	"and will update the attributes of the record if you have permission to do so.",
 	">By default, this operation returns the updated record(s).");
     
@@ -413,10 +433,13 @@ sub initialize {
 		      list => 'entry/pubs',
 		      place => 1 });
     
+    # [Changed by Claude under the guidance of Michael McClennen: the records must be in
+    # the request body. The URL accepts only the parameters of the operation itself.]
+    
     $ds2->extended_doc({ path => 'pubs/addupdate' },
-	"You may provide the necessary parameters in the URL (with method C<B<GET>>)",
-	"or in the request body in JSON format (with method C<B<PUT>>). With the latter,",
-	"you may specify multiple records. Any records which specify a publication identifier",
+	"Provide the records in the request body in JSON format (with method",
+	"C<B<PUT>> or C<B<POST>>). You may specify multiple records. Any records which",
+	"specify a publication identifier",
 	"will update the attributes of that record if you have permission to do so.",
 	"Otherwise, a new record will be created, owned by you.",
 	">By default, this operation returns the new or updated record(s).");
@@ -476,10 +499,13 @@ sub initialize {
 		      list => 'entry/archives',
 		      place => 1 });
     
+    # [Changed by Claude under the guidance of Michael McClennen: the records must be in
+    # the request body. The URL accepts only the parameters of the operation itself.]
+    
     $ds2->extended_doc({ path => 'archives/addupdate' },
-	"You may provide the necessary parameters in the URL (with method C<B<GET>>)",
-	"or in the request body in JSON format (with method C<B<PUT>>). With the latter,",
-	"you may specify multiple records. Any records which specify a data archive record",
+	"Provide the records in the request body in JSON format (with method",
+	"C<B<PUT>> or C<B<POST>>). You may specify multiple records. Any records which",
+	"specify a data archive record",
 	"will update the attributes of that record if you have permission to do so.",
 	"Otherwise, a new record will be created, owned by you.",
 	">By default, this operation returns the new or updated record(s).");
@@ -591,7 +617,10 @@ sub initialize {
     $ds2->define_node({ path => 'specs/delete',
 			title => 'Delete specimen records',
 			place => 0,
-			allow_method => 'GET,PUT,POST',
+			# [Changed by Claude under the guidance of
+			# Michael McClennen: DELETE is accepted, as
+			# by the other delete operations.]
+			allow_method => 'GET,PUT,POST,DELETE',
 			tag => 'entry',
 			doc_template => 'entry_operation.tt',
 			role => 'PB2::SpecimenEntry',
@@ -625,10 +654,13 @@ sub initialize {
 		      list => 'entry/specs',
 		      place => 2 });
     
+    # [Changed by Claude under the guidance of Michael McClennen: the records must be in
+    # the request body. The URL accepts only the parameters of the operation itself.]
+    
     $ds2->extended_doc({ path => 'specs/addupdate_measurements' },
-	"You may provide the necessary parameters in the URL (with method C<B<GET>>)",
-	"or in the request body in JSON format (with method C<B<PUT>>). With the latter,",
-	"you may specify multiple records. Any records which specify an eduresource identifier",
+	"Provide the records in the request body in JSON format (with method",
+	"C<B<PUT>> or C<B<POST>>). You may specify multiple records. Any records which",
+	"specify a measurement identifier",
 	"will update the attributes of that record if you have permission to do so.",
 	"Otherwise, a new record will be created, owned by you.",
 	">By default, this operation returns the new or updated record(s).");
@@ -721,7 +753,10 @@ sub initialize {
 			title => 'Delete existing bibliographic references',
 			place => 12,
 			usage => ["/refs/delete.json?id=1234"],
-			allow_method => 'GET,DELETE',
+			# [Changed by Claude under the guidance of
+			# Michael McClennen: PUT and POST, with the
+			# records to delete in the request body.]
+			allow_method => 'GET,PUT,POST,DELETE',
 			tag => 'entry',
 			doc_template => 'entry_operation.tt',
 			role => 'PB2::ReferenceEntry',

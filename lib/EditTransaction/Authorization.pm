@@ -79,6 +79,9 @@ sub validate_instance_permission {
 # 
 # modify         modify rows in this table
 # 
+# move           move rows in this subordinate table from one superior record to another
+#                [Added by Claude under the guidance of Michael McClennen]
+# 
 # admin          execute restricted actions on this table
 # 
 # The return value should be either a listref representing an error condition, or a string value
@@ -126,6 +129,14 @@ sub check_table_permission {
     elsif ( $requested eq 'modify' )
     {
 	return 'none' if $tableinfo->{CAN_MODIFY} eq 'none';
+    }
+    
+    # Moving records is refused unless the CAN_MOVE property is set to something other
+    # than 'none'. [Added by Claude under the guidance of Michael McClennen]
+    
+    elsif ( $requested eq 'move' )
+    {
+	return 'none' if ! $tableinfo->{CAN_MOVE} || $tableinfo->{CAN_MOVE} =~ /^none$/i;
     }
     
     return 'unrestricted';
@@ -221,29 +232,6 @@ sub check_row_permission {
 }
 
 
-sub check_superior_permission {
-    
-    my ($edt, $superior_table, $requested, $subordinate_table, $key_expr);
-    
-    my $count = $edt->db_count_matching_rows($subordinate_table, $key_expr);
-    
-    if ( ref $count eq 'ARRAY' )
-    {
-	return $count;
-    }
-    
-    elsif ( $count )
-    {
-	return ('unrestricted', $count);
-    }
-    
-    else
-    {
-	return 'notfound';
-    }
-}
-
-
 sub authorize_insert_key {
     
     return 'unrestricted';
@@ -261,7 +249,7 @@ sub authorize_insert_key {
 
 sub authorize_against_table {
     
-    my ($edt, $action, $operation, $table_specifier) = @_;
+    my ($edt, $action, $operation, $table_specifier, $state) = @_;
     
     # If the action permission is already set, return it.
     
@@ -296,33 +284,86 @@ sub authorize_against_table {
     
     # If the table corresponding to $table_specifier is subordinate to another table,
     # any action requires 'modify' permission on the linked records in that table.
+    # A delete also requires 'delete' permission on the records being deleted. [Added by
+    # Claude under the guidance of Michael McClennen]
+    
+    # The superior table and the link column were checked by unpack_key_values when the
+    # action was created, and the action's permission was set to 'none' if either was
+    # missing. [Changed by Claude under the guidance of Michael McClennen]
     
     if ( $auth_table )
     {
 	my $auth_tableinfo = $edt->table_info_ref($auth_table);
 	
-	unless ( $auth_tableinfo )
-	{
-	    $edt->add_condition('E_BAD_TABLE', $auth_table);
-	    return;
-	}
-	
 	my $link_col = $tableinfo->{AUTH_KEY};
 	my $auth_col = $auth_tableinfo->{PRIMARY_KEY} || $link_col;
 	
-	unless ( $link_col )
+	# A delete is authorized against the link values stored in the records to be
+	# deleted, never against link values given with the action. Otherwise a client
+	# could name a superior record it may modify, or one that does not exist, and
+	# delete records linked to a superior record it may not modify. So any given link
+	# values are dropped here, and the stored ones are fetched below. [Added by Claude
+	# under the guidance of Michael McClennen]
+	
+	if ( $operation eq 'delete' && $key_expr && $action->linkvalues )
 	{
-	    $edt->add_condition('E_EXECUTE', 'no linking column was found');
+	    $action->set_linkinfo($auth_col, $link_col, $action->{linkfield} || $link_col);
+	}
+	
+	# If any of the link values is a reference to another action, the key value of the
+	# referenced record will not be known until that action has been executed. Before
+	# execution time, leave the permission as 'PENDING' and return. At execution time,
+	# substitute the key value(s) of the referenced action and recompute the link
+	# expression. [Added by Claude under the guidance of Michael McClennen]
+	# 
+	# An action can have only one link value, and check_key_values only accepts a
+	# reference to an action on the superior table, so each value checked here is a
+	# reference to such an action. [Changed by Claude under the guidance of Michael
+	# McClennen]
+	
+	if ( grep { /^&./ } $action->linkvalues )
+	{
+	    return $action->permission('PENDING') unless $state && $state eq 'FINAL';
+	    
+	    my $link_field = $action->{linkfield} || $link_col;
+	    my (@link_values, $bad_reference);
+	    
+	    foreach my $v ( $action->linkvalues )
+	    {
+		my $ref_action = $edt->{action_ref}{$v};
+		my @ref_keys = $ref_action ? $ref_action->keyvalues : ();
+		
+		if ( ! @ref_keys )
+		{
+		    $edt->add_condition($action, 'E_BAD_REFERENCE', '_unresolved_', $link_field, $v);
+		    $bad_reference = 1;
+		}
+		
+		else
+		{
+		    push @link_values, @ref_keys;
+		}
+	    }
+	    
+	    return $action->set_permission('none') if $bad_reference;
+	    
+	    my $dbh = $edt->dbh;
+	    my $link_list = join(',', map { $dbh->quote($_) } @link_values);
+	    
+	    $action->set_linkinfo($auth_col, $link_col, $link_field,
+				  @link_values == 1 ? $link_values[0] : \@link_values, $link_list);
 	}
 	
 	# If no linking keys were found, attempt to fetch a linking key from the
 	# existing database record.
 	
-	if ( $key_expr && ! $action->linkvalues )
+	elsif ( $key_expr && ! $action->linkvalues )
 	{
 	    my $dbh = $edt->dbh;
 	    
-	    my $sql = "SELECT distinct $link_col FROM $TABLE{$table_specifier} WHERE $key_expr";
+	    my $quoted_table = $edt->quoted_table_name($table_specifier);  # quoted_table_name used by Claude under the guidance of Michael McClennen
+	    
+	    my $sql = "SELECT distinct $link_col FROM $quoted_table WHERE $key_expr";
 	    
 	    $edt->debug_line("$sql\n") if $edt->debug_mode;
 	    
@@ -333,6 +374,26 @@ sub authorize_against_table {
 	    if ( $link_list )
 	    {
 		$action->set_linkinfo($auth_col, $link_col, $link_col, $result, $link_list);
+	    }
+	    
+	    # If no existing record matches the key expression, report that the record was not
+	    # found. An insert or replace is not reported here, because those operations require
+	    # a link value instead. [Changed by Claude under the guidance of Michael McClennen]
+	    
+	    elsif ( $operation !~ /^ins|^rep/ )
+	    {
+		if ( $action->{insupdate} )
+		{
+		    $edt->add_condition($action, 'E_BAD_KEY', $action->keyfield,
+					join(',', $action->keyvalues));
+		}
+		
+		else
+		{
+		    $edt->add_condition($action, 'E_NOT_FOUND');
+		}
+		
+		return $action->set_permission('notfound');
 	    }
 	}
 	
@@ -352,16 +413,42 @@ sub authorize_against_table {
 	    {
 		my $msg = join(': ', $link_permission->@*);
 		$edt->error_line($msg);
-		$edt->add_condition($action, 'E_BAD_LINK', $action->linkval);
+		$edt->add_condition($action, 'E_BAD_LINK', join(',', $action->linkvalues));  # [Changed by Claude under the guidance of Michael McClennen]
 		return $action->set_permission('none');
 	    }
 	    
-	    # If the linking key was not found, add E_NOT_FOUND.
-	    
+	    # If the linking key was not found, add E_NOT_FOUND. The exception is a delete by
+	    # a user whose permission on the records to be deleted is 'unrestricted', 'admin',
+	    # or 'admin_unlock', which lets a superuser or table administrator remove records
+	    # whose superior record does not exist. [Changed by Claude under the guidance of
+	    # Michael McClennen: added the exception, and the condition names the link value.]
+
 	    elsif ( $link_permission eq 'notfound' )
 	    {
-		$edt->add_condition($action, 'E_NOT_FOUND', 'link');
-		return $action->set_permission('notfound');
+		if ( $operation eq 'delete' && $key_expr )
+		{
+		    my ($row_permission, $row_count) =
+			$edt->check_row_permission($table_specifier, 'delete', $key_expr);
+
+		    if ( ref $row_permission eq 'ARRAY' )
+		    {
+			$edt->add_condition($action, $row_permission->@*);
+			return $action->set_permission('none');
+		    }
+
+		    elsif ( $row_permission && $row_permission =~ /^unrestricted$|^admin/ )
+		    {
+			$primary = $row_permission;
+			$count = $row_count;
+		    }
+		}
+
+		unless ( $primary )
+		{
+		    $edt->add_condition($action, 'E_NOT_FOUND', 'link',
+					join(',', $action->linkvalues));
+		    return $action->set_permission('notfound');
+		}
 	    }
 	    
 	    # If permission was denied, add E_PERMISSION.
@@ -382,10 +469,14 @@ sub authorize_against_table {
 	    
 	    # If permission is granted for the linked record and a key expression is
 	    # present, get the permission for the records selected by that expression.
+	    # The requested permission is 'delete' if the operation is delete, as for a
+	    # regular table. [Changed by Claude under the guidance of Michael McClennen]
 	    
 	    elsif ( $key_expr )
 	    {
-		($primary, $count) = $edt->check_row_permission($table_specifier, 'modify', 
+		my $requested = $operation eq 'delete' ? 'delete' : 'modify';
+		
+		($primary, $count) = $edt->check_row_permission($table_specifier, $requested, 
 								$key_expr);
 		
 		# If an error was returned, add it and return 'none'.
@@ -407,8 +498,12 @@ sub authorize_against_table {
 		    
 		    if ( $insert_perm eq 'none' )
 		    {
-			$edt->add_condition($action, 'E_NOT_FOUND');
-			return $action->set_permission('notfound');
+			# The user may not insert a record with a key value of their choosing.
+			# [Changed by Claude under the guidance of Michael McClennen]
+			
+			my $selector = $operation =~ /^rep/ ? 'replace_new' : 'insert_key';
+			$edt->add_condition($action, 'E_PERMISSION', $selector, join(',', $action->keyvalues));
+			return $action->set_permission('none');
 		    }
 		    
 		    else
@@ -469,8 +564,12 @@ sub authorize_against_table {
 	    
 	    if ( $insert_perm eq 'none' )
 	    {
-		$edt->add_condition($action, 'E_NOT_FOUND');
-		return $action->set_permission('notfound');
+		# The user may not insert a record with a key value of their choosing.
+		# [Changed by Claude under the guidance of Michael McClennen]
+		
+		my $selector = $operation =~ /^rep/ ? 'replace_new' : 'insert_key';
+		$edt->add_condition($action, 'E_PERMISSION', $selector, join(',', $action->keyvalues));
+		return $action->set_permission('none');
 	    }
 	    
 	    else
@@ -546,13 +645,9 @@ sub authorize_against_table {
 	    }
 	}
 	
-	# Otherwise, no insertion is taking place. Change 'insreplace' and 'insupdate' to
-	# 'replace' and 'update' respectively.
-	
-	elsif ( $operation eq 'insreplace' )
-	{
-	    $operation = $action->set_operation('replace');
-	}
+	# Otherwise, no insertion is taking place. Change 'insupdate' to 'update'. [Changed
+	# by Claude under the guidance of Michael McClennen: removed 'insreplace', which is
+	# not an operation]
 	
 	elsif ( $operation eq 'insupdate' )
 	{
@@ -584,9 +679,15 @@ sub authorize_against_table {
     
     if ( $primary eq 'notfound' )
     {
-	if ( $link_permission )
+	# If the operation started out as 'insupdate', the key value does not match any
+	# existing record. A linked record that was not found has already been reported
+	# above, so a link value is irrelevant here. [Changed by Claude under the guidance
+	# of Michael McClennen]
+	
+	if ( $action->{insupdate} )
 	{
-	    $edt->add_condition($action, 'E_NOT_FOUND', 'link');
+	    $edt->add_condition($action, 'E_BAD_KEY', $action->keyfield,
+				join(',', $action->keyvalues));
 	}
 	
 	else
@@ -645,11 +746,14 @@ sub authorize_against_table {
 	    $primary =~ s/_unlock//;
 	}
 	
+	# Otherwise, mark the action as requiring an unlock. Whether the W_LOCKED warning
+	# and C_LOCKED caution are needed is decided after the action has been validated,
+	# by 'check_unlock', because the action may unlock the record itself. [Changed by
+	# Claude under the guidance of Michael McClennen: both conditions were added here]
+	
 	else
 	{
-	    $edt->add_condition('main', 'C_LOCKED');
-	    $edt->add_condition($action, 'W_LOCKED');
-	    # $action->requires_unlock(1);
+	    $action->requires_unlock(1);
 	}
     }
     
@@ -658,6 +762,29 @@ sub authorize_against_table {
     $action->set_permission($primary);
     
     return ($primary, $count);
+}
+
+
+# check_unlock ( action )
+# 
+# This is called after an action has been validated. If the action operates on a locked
+# record that the user has permission to unlock, add a W_LOCKED warning to the action and a
+# C_LOCKED caution unless the transaction allows LOCKED or the action itself unlocks the
+# record. Application modules that handle lock columns indicate the latter by calling
+# $action->requires_unlock(0) during validation. These conditions are added only once for
+# each action.
+# 
+# Added by Claude under the guidance of Michael McClennen.
+
+sub check_unlock {
+    
+    my ($edt, $action) = @_;
+    
+    if ( $action->requires_unlock && ! $action->{unlock_checked}++ && ! $edt->allows('LOCKED') )
+    {
+	$edt->add_condition($action, 'W_LOCKED');
+	$edt->add_condition('main', 'C_LOCKED');
+    }
 }
 
 
@@ -696,20 +823,58 @@ sub unpack_key_values {
     
     my $tableinfo = $edt->table_info_ref($table_specifier) || return;
     
+    # Check if this table is marked as being subordinate to another table. If so, make
+    # sure that table and the necessary attributes exist. This is done first, so that it
+    # is checked for every action, including actions that specify _where and actions on
+    # tables with no primary key. [Changed by Claude under the guidance of Michael
+    # McClennen]
+    
+    my $auth_table = $tableinfo->{AUTH_TABLE};
+    my ($auth_tableinfo, $link_column, $link_columninfo, $abort);
+    
+    if ( $auth_table )
+    {
+	# The messages for these conditions name the table at fault. The link column is
+	# checked only if the superior table was found, since its primary key is the
+	# default link column. [Changed by Claude under the guidance of Michael McClennen]
+	
+	unless ( $auth_tableinfo = $edt->table_info_ref($auth_table) )
+	{
+	    $edt->add_condition('E_BAD_TABLE', $auth_table, "is listed as the superior table " .
+				"for '$table_specifier' but does not correspond to any known database table");
+	    $abort = 1;
+	}
+	
+	elsif ( ! ( ( $link_column = $tableinfo->{AUTH_KEY} ) &&
+		    ( $link_columninfo = $edt->table_column_ref($table_specifier, $link_column) ) ) )
+	{
+	    $edt->add_condition('E_BAD_TABLE', $table_specifier, "has no column linking it to " .
+				"the superior table '$auth_table'");
+	    $abort = 1;
+	}
+    }
+    
+    if ( $abort )
+    {
+	return $action->set_permission('none');
+    }
+    
     # If the parameters include a non-empty value for _where and no primary key
     # information, set the key expression to the value of _where. But if both 'where' and
-    # a primary key value are given, add an error condition.
+    # a primary key value are given, add an E_BAD_KEY_FIELD condition naming the key field.
+    # An E_HAS_WHERE condition for 'insert' and 'replace' operations is added by
+    # record_operation. [Changed by Claude under the guidance of Michael McClennen]
     
     if ( $params->{_where} )
     {
 	my $primary_key = $tableinfo->{PRIMARY_KEY};
 	my $primary_field = $tableinfo->{PRIMARY_FIELD};
 	
-	if ( $params->{_primary} ||
-	     ($primary_key && $params->{$primary_key}) ||
-	     ($primary_field && $params->{$primary_field}) )
+	my ($key_field) = grep { $_ && $params->{$_} } '_primary', $primary_key, $primary_field;
+	
+	if ( $key_field )
 	{
-	    $edt->add_condition('E_BAD_KEY', '_where');
+	    $edt->add_condition('E_BAD_KEY_FIELD', '_where', $key_field);
 	    return $action->set_permission('none');
 	}
 	
@@ -718,77 +883,43 @@ sub unpack_key_values {
 	    $action->set_keyinfo('', '', undef, $params->{_where});
 	    return;
 	}
-	
-	# Also add an error condition if this is an 'insert' or 'replace'
-	# operation, as neither of those can take a 'where' clause.
-	
-	if ( $operation =~ /^ins|^rep/ )
-	{
-	    $edt->add_condition('E_HAS_WHERE', $operation);
-	}
     }
     
-    # Otherwise, look for a primary key. If none is defined for this table, return without
-    # doing anything.
+    # Otherwise, look for a primary key. If none is defined for this table, no key values
+    # are set, but any link values are still checked below. [Changed by Claude under the
+    # guidance of Michael McClennen]
     
-    my ($key_column, $link_column, $abort);
+    my $key_column = $tableinfo->{PRIMARY_KEY};
+    my $columninfo;
     
-    unless ( $key_column = $tableinfo->{PRIMARY_KEY} )
+    if ( $key_column )
     {
-	# If the action parameters include _primary, add an error condition.
-	
-	$edt->add_condition('E_BAD_KEY', "table '$table_specifier' has no primary key")
-	    if $params->{_primary};
-	
-	# Return without setting any key values.
-	
-	return;
+	$columninfo = $edt->table_column_ref($table_specifier, $key_column);
     }
     
-    my $columninfo = $edt->table_column_ref($table_specifier, $key_column);
+    # If the action parameters include _primary, add an error condition.
     
-    # Check if this table is marked as being subordinate to another table. If so, make
-    # sure that table and the necessary attributes exist.
-    
-    my $auth_table = $tableinfo->{AUTH_TABLE};
-    my ($auth_tableinfo, $link_columninfo);
-    
-    if ( $auth_table )
+    elsif ( ref $params && $params->{_primary} )
     {
-	unless ( $auth_tableinfo = $edt->table_info_ref($auth_table) )
-	{
-	    $edt->add_condition('E_BAD_TABLE', 'superior', $auth_table);
-	    $abort = 1;
-	}
+	$edt->add_condition('E_BAD_KEY', "table '$table_specifier' has no primary key");
+    }
+    
+# [delete_cleanup commented out by Claude under the guidance of Michael McClennen]
+#     # If the operation is 'delete_cleanup', key values refer to the superior table rather
+#     # than the one we are operating on.
+    
+#     if ( $operation eq 'delete_cleanup' )
+#     {
+# 	unless ( $auth_table )
+# 	{
+# 	    $edt->add_condition('E_BAD_TABLE', 'no superior', $table_specifier);
+# 	    $abort = 1;
+# 	}
 	
-	unless ( ( $link_column = $tableinfo->{AUTH_KEY} ) &&
-		 ( $link_columninfo = $edt->table_column_ref($table_specifier, $link_column) ) )
-	{
-	    $edt->add_condition('E_BAD_TABLE', $table_specifier);
-	    $abort = 1;
-	}
-    }
-    
-    # If the operation is 'delete_cleanup', key values refer to the superior table rather
-    # than the one we are operating on.
-    
-    if ( $operation eq 'delete_cleanup' )
-    {
-	unless ( $auth_table )
-	{
-	    $edt->add_condition('E_BAD_TABLE', 'no superior', $table_specifier);
-	    $abort = 1;
-	}
-	
-	$key_column = $tableinfo->{AUTH_KEY};
-	$table_specifier = $auth_table;
-	$tableinfo = $auth_tableinfo;
-    }
-    
-    if ( $abort )
-    {
-	return $action->set_permission('none');
-    }
+# 	$key_column = $tableinfo->{AUTH_KEY};
+# 	$table_specifier = $auth_table;
+# 	$tableinfo = $auth_tableinfo;
+#     }
     
     # Now look for key values. Unless we have a hashref of action parameters, return
     # immediately.
@@ -797,11 +928,12 @@ sub unpack_key_values {
     
     # Check for key values under any of the following parameters: _primary, the primary
     # key, and the field named by PRIMARY_FIELD if any. Add an error condition if more
-    # than one of these has a value.
+    # than one of these has a value. If the table has no primary key, there are no key
+    # values. [Changed by Claude under the guidance of Michael McClennen]
     
     my ($key_field, $raw_values, $ref_type);
     
-    foreach my $p ( $key_column, '_primary', $tableinfo->{PRIMARY_FIELD} )
+    foreach my $p ( $key_column ? ($key_column, '_primary', $tableinfo->{PRIMARY_FIELD}) : () )
     {
 	if ( $p && $params->{$p} )
 	{
@@ -832,7 +964,7 @@ sub unpack_key_values {
     
     if ( $key_field && $raw_values )
     {
-	if ( my @key_values = $edt->check_key_values($action, $columninfo,
+	if ( my @key_values = $edt->check_key_values($action, $action->table, $columninfo,
 						     $key_field, $raw_values, $app_call) )
 	{
 	    my $quoted = join ',', map { $dbh->quote($_) } @key_values;
@@ -857,7 +989,7 @@ sub unpack_key_values {
 	}
     }
     
-    else
+    elsif ( $key_column )  # [Changed by Claude under the guidance of Michael McClennen]
     {
 	$action->set_keyinfo($key_column, $key_field, undef, "0");
     }
@@ -878,7 +1010,7 @@ sub unpack_key_values {
 		$ref_type = ref $link_value;
 		
 		next unless ! $ref_type || $ref_type =~ /::/ ||
-		    $ref_type eq 'ARRAY' && $raw_values->@*;
+		    $ref_type eq 'ARRAY' && $link_value->@*;  # [Changed by Claude under the guidance of Michael McClennen]
 		
 		if ( $link_field && $link_field ne $p )
 		{
@@ -895,18 +1027,26 @@ sub unpack_key_values {
 	
 	if ( $link_field && $link_value )
 	{
-	    my @link_values = $edt->check_key_values($action, $link_columninfo,
+	    my @link_values = $edt->check_key_values($action, $auth_table, $link_columninfo,
 						     $link_field, $link_value, $app_call);
+	    
+	    # Store and quote the cleaned link value returned by check_key_values, rather
+	    # than the raw parameter value. [Changed by Claude under the guidance of Michael McClennen]
 	    
 	    if ( @link_values > 1 )
 	    {
-		$edt->add_condition($action, 'E_BAD_FIELD', 'link', $tableinfo->{AUTH_KEY});
+		$edt->add_condition($action, 'E_MULTI_KEY', 'link', $link_field);
+	    }
+	    
+	    elsif ( @link_values )
+	    {
+		my $quoted = $dbh->quote($link_values[0]);
+		$action->set_linkinfo($auth_column, $link_column, $link_field, $link_values[0], $quoted);
 	    }
 	    
 	    else
 	    {
-		my $quoted = $dbh->quote($link_value);
-		$action->set_linkinfo($auth_column, $link_column, $link_field, $link_value, $quoted);
+		$action->set_linkinfo($auth_column, $link_column, $link_field);
 	    }
 	}
 	
@@ -937,12 +1077,10 @@ sub unpack_key_values {
 
 sub check_key_values {
     
-    my ($edt, $action, $columninfo, $field, $value, $app_call) = @_;
+    my ($edt, $action, $table, $columninfo, $field, $value, $app_call) = @_;
     
     my (@key_values, @bad_values);
-    
-    my $action_table = $action->table;
-        
+            
   VALUE:
     foreach my $v ( ref $value eq 'ARRAY' ? $value->@* : 
 		    $value =~ /,/ ? split(/\s*,\s*/, $value) : $value )
@@ -966,7 +1104,7 @@ sub check_key_values {
 	{
 	    my $ref_action = $edt->{action_ref}{$v};
 		
-	    if ( $ref_action && $ref_action->table eq $action_table )
+	    if ( $ref_action && $ref_action->table eq $table )
 	    {
 		if ( $ref_action->keyvalues )
 		{
@@ -979,10 +1117,15 @@ sub check_key_values {
 		    $action->permission('PENDING');
 		}
 	    }
-		
+	    
+	    elsif ( $ref_action )
+	    {
+		$edt->add_condition($action, 'E_BAD_REFERENCE', '_mismatch_', $field, $v);
+	    }
+	    
 	    else
 	    {
-		$action->add_condition('E_BAD_REFERENCE', $field, $v);
+		$edt->add_condition($action, 'E_BAD_REFERENCE', '_unresolved_', $field, $v);
 	    }
 		
 	    next VALUE;
@@ -998,10 +1141,19 @@ sub check_key_values {
 	    my ($result, $clean_value, $additional) =
 		$edt->before_key_column($columninfo, $action->operation, $v, $field);
 	    
-	    if ( ref $result eq 'ARRAY' || ref $additional eq 'ARRAY' )
+	    # The hook may return an additional condition as its third value, either along
+	    # with an error condition or with a cleaned value. Add each condition separately.
+	    # [Changed by Claude under the guidance of Michael McClennen]
+	    
+	    if ( ref $additional eq 'ARRAY' )
 	    {
-		$edt->add_condition($action, $result->@*, $additional);
-		next VALUE if ref $result;
+		$edt->add_condition($action, $additional->@*);
+	    }
+	    
+	    if ( ref $result eq 'ARRAY' )
+	    {
+		$edt->add_condition($action, $result->@*);
+		next VALUE;
 	    }
 	    
 	    elsif ( $result )
