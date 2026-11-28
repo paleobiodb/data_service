@@ -1156,10 +1156,20 @@ sub _start_transaction {
     
     if ( ref $TRANSACTION_INTERLOCK{$dbh} && $TRANSACTION_INTERLOCK{$dbh}->isa('EditTransaction') )
     {
+	my $old_edt = $TRANSACTION_INTERLOCK{$dbh};
+	
 	if ( _db_transaction_active($dbh) )  # [Changed by Claude under the guidance of Michael McClennen]
 	{
-	    $TRANSACTION_INTERLOCK{$dbh}->_rollback_transaction('interlock');
+	    $old_edt->_rollback_transaction('interlock');
 	}
+	
+	# The old transaction is finished, so that a later call to 'commit' or 'rollback'
+	# on it does nothing. Before, either one went on to commit or roll back the database
+	# transaction that this one is about to start. [Added by Claude under the guidance of
+	# Michael McClennen]
+	
+	$old_edt->{transaction} = 'aborted';
+	$old_edt->{has_finished} = 1;
     }
     
     # If we are in debug mode, print a line to the debugging stream
@@ -1332,15 +1342,20 @@ sub _rollback_transaction {
     };
     
     # If an exception was thrown by the ROLLBACK statement, print the exception to the error
-    # stream and add an error condition.
+    # stream and add an error condition. If the connection has been lost, the database has
+    # already rolled the transaction back, so no condition is added. [Changed by Claude
+    # under the guidance of Michael McClennen: the case of a lost connection.]
     
     if ( $@ && $edt->{transaction} ne 'aborted' )
     {
 	$edt->error_line($@);
-	$edt->add_condition('E_EXECUTE', 'an exception occurred while rolling back the transaction');
-	$edt->{transaction} = 'aborted';
 	
-	$edt->_check_lost_connection($dbh);  # [Added by Claude under the guidance of Michael McClennen]
+	unless ( $edt->_check_lost_connection($dbh) )
+	{
+	    $edt->add_condition('E_EXECUTE', 'an exception occurred while rolling back the transaction');
+	}
+	
+	$edt->{transaction} = 'aborted';
     }
     
     # If the reason for the rollback was 'errors', correct the transaction status to 'failed'.
@@ -1382,7 +1397,8 @@ sub _db_transaction_active {
 # already rolled back any transaction that was active on it, but DBI may not have been
 # able to turn AutoCommit back on, which leaves the handle unusable: with AutoCommit off,
 # the driver will not reconnect. Disconnecting it lets the code that provides the handle,
-# such as Dancer::Plugin::Database, see that it must make a new connection.
+# such as Dancer::Plugin::Database, see that it must make a new connection. Return true if
+# the connection has been lost, and false otherwise.
 # 
 # Added by Claude under the guidance of Michael McClennen.
 
@@ -1390,11 +1406,18 @@ sub _check_lost_connection {
     
     my ($edt, $dbh) = @_;
     
-    return if eval { $dbh->ping };
+    # Return true if the handle has already been disconnected, and false if the
+    # connection is still there. Otherwise, disconnect the handle and return true.
+    
+    return 1 unless $dbh->{Active};
+    
+    return '' if eval { $dbh->ping };
     
     $edt->error_line("The connection to the database was lost; disconnecting the handle");
     
     eval { $dbh->disconnect };
+    
+    return 1;
 }
 
 

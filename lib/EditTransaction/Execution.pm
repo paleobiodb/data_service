@@ -166,14 +166,15 @@ sub execute_action_list {
 # fail. Otherwise, the remaining statements would run in a new database transaction,
 # which would be committed without the ones that were rolled back.
 # 
-# This check is made only after an action fails. Every statement executed by
-# EditTransaction itself causes its action to fail if it throws an exception, so a
-# rollback by the database is always detected if it happens during one of those
-# statements. The limitation is that it is not detected if it happens during a statement
-# executed by subclass or client code which catches the exception and ignores it, or adds
-# only a warning. This includes statements executed by 'before_action', 'after_action',
-# 'finalize_transaction', and the methods called by 'table_action', and statements
-# executed through the database handle between actions. In that case, the remaining
+# This check is made only after an action fails, and before cleanup_action is called for
+# it, since a statement executed by cleanup_action would start a new transaction. Every
+# statement executed by EditTransaction itself causes its action to fail if it throws an
+# exception, so a rollback by the database is always detected if it happens during one
+# of those statements. The limitation is that it is not detected if it happens during a
+# statement executed by subclass or client code which catches the exception and ignores
+# it, or adds only a warning. This includes statements executed by 'before_action',
+# 'after_action', 'finalize_transaction', and the methods called by 'table_action', and
+# statements executed through the database handle between actions. In that case, the remaining
 # statements are committed without the ones that were rolled back, whether or not
 # PROCEED is allowed. Code that catches such an exception should add an error condition
 # instead, which causes the action or the transaction to fail.
@@ -184,11 +185,17 @@ sub _check_transaction_intact {
     
     my ($edt) = @_;
     
+    # Once the rollback has been detected, it is not checked or reported again. [Added by
+    # Claude under the guidance of Michael McClennen]
+    
+    return if $edt->{db_rolled_back};
+    
     my ($in_transaction) = eval { $edt->dbh->selectrow_array('SELECT @@in_transaction') };
     
     unless ( $in_transaction )
     {
 	$edt->add_condition('main', 'E_EXECUTE', "the database rolled back the transaction");
+	$edt->{db_rolled_back} = 1;
     }
 }
 
@@ -1144,6 +1151,13 @@ sub _handle_failed_action {
     
     $action->set_status('failed');
     $edt->{fail_count}++;
+    
+    # Check that the database transaction is still active before calling cleanup_action.
+    # If the database has rolled it back, a statement executed by cleanup_action would
+    # start a new one, and the rollback would not be detected. [Added by Claude under the
+    # guidance of Michael McClennen]
+    
+    $edt->_check_transaction_intact if $edt->{transaction} eq 'active';
     
     eval {
 	$edt->cleanup_action($action, $operation, $table_specifier);

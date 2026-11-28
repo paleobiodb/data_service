@@ -633,7 +633,8 @@ sub process_record {
 # 
 # Return true if the specified SQL statement is one that MariaDB implicitly commits the
 # current transaction for: one starting with ALTER, CREATE, DROP, TRUNCATE, or RENAME. Leading
-# whitespace and comments are skipped.
+# whitespace and comments are skipped. CREATE TEMPORARY TABLE and DROP TEMPORARY TABLE
+# do not commit the transaction, so they are not included.
 # 
 # Added by Claude under the guidance of Michael McClennen.
 
@@ -642,6 +643,8 @@ sub _is_ddl_statement {
     my ($edt, $sql) = @_;
     
     1 while $sql =~ s{ ^ \s* (?: /\* .*? \*/ | -- [^\n]* | \# [^\n]* ) }{}xs;
+    
+    return '' if $sql =~ qr{ ^ \s* (?: CREATE | DROP ) \s+ TEMPORARY \b }xi;
     
     return $sql =~ qr{ ^ \s* (?: ALTER | CREATE | DROP | TRUNCATE | RENAME ) \b }xi ? 1 : '';
 }
