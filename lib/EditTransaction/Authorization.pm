@@ -298,6 +298,18 @@ sub authorize_against_table {
 	my $link_col = $tableinfo->{AUTH_KEY};
 	my $auth_col = $auth_tableinfo->{PRIMARY_KEY} || $link_col;
 	
+	# A delete is authorized against the link values stored in the records to be
+	# deleted, never against link values given with the action. Otherwise a client
+	# could name a superior record it may modify, or one that does not exist, and
+	# delete records linked to a superior record it may not modify. So any given link
+	# values are dropped here, and the stored ones are fetched below. [Added by Claude
+	# under the guidance of Michael McClennen]
+	
+	if ( $operation eq 'delete' && $key_expr && $action->linkvalues )
+	{
+	    $action->set_linkinfo($auth_col, $link_col, $action->{linkfield} || $link_col);
+	}
+	
 	# If any of the link values is a reference to another action, the key value of the
 	# referenced record will not be known until that action has been executed. Before
 	# execution time, leave the permission as 'PENDING' and return. At execution time,
