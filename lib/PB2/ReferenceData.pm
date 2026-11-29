@@ -249,7 +249,9 @@ sub initialize {
 	    "The number of taxonomic opinions for which this reference is the source",
 	{ output => 'n_class', com_name => 'rcl', bibjson_name => '_n_class', data_type => 'pos' },
 	    "The number of these opinions that are currently chosen for classification",
-	{ output => 'n_occs', com_name => 'rco', bibjson_name => '_n_colls', data_type => 'pos' },
+	# [Changed by Claude under the guidance of Michael McClennen: bibjson_name
+	# was '_n_colls']
+	{ output => 'n_occs', com_name => 'rco', bibjson_name => '_n_occs', data_type => 'pos' },
 	    "The number of occurrences for which this reference is the source",
 	{ output => 'n_colls', com_name => 'rcc', bibjson_name => '_n_colls', data_type => 'pos' },
 	    "The number of collections for which this reference is a primary source",

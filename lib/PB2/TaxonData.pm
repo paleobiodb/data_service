@@ -1023,9 +1023,12 @@ sub initialize {
 	    "Select the references from which all name variants of the selected taxa were entered.",
 	{ value => 'class' },
 	    "Select the references which provide the classification opinions for the selected taxa",
+	# [Changed by Claude under the guidance of Michael McClennen: this was
+	# marked as the default. The default depends on the operation, and is
+	# documented with each one.]
 	{ value => 'taxonomy' },
 	    "Select both the authority references and the classification references for",
-	    "the selected taxa.  This is the default.",
+	    "the selected taxa.",
 	{ value => 'ops' },
 	    "Select the references providing all of the entered opinions about the selected taxa, including",
 	    "those not used for classification.",
@@ -1676,11 +1679,14 @@ sub initialize {
 	  error => "you must specify one of 'name', 'id', 'base_name', 'base_id', 'match_name', 'ref_id', 'all_taxa', or 'all_records'" },
 	">>The following B<very important parameter> allows you to select references that",
 	"have particular relationships to the taxa they mention, and skip others:",
+	# [Changed by Claude under the guidance of Michael McClennen: the default
+	# was given as 'taxonomy'.]
 	{ optional => 'ref_type', valid => '1.2:taxa:refselect', alias => 'select', list => ',',
 	  bad_value => '_' },
 	    "You can use this parameter to specify which kinds of references to retrieve.",
-	    "The default is C<B<taxonomy>>, which selects only those references which provide the",
-	    "authority and classification opinions for the selected taxa.",
+	    "The default is C<B<all>>, which selects every kind of reference. To select only",
+	    "the references which provide the authority and classification opinions for the",
+	    "selected taxa, specify C<B<taxonomy>>.",
 	    "The value of this attribute can be one or more of the following, separated by commas:",
 	">>The following parameters modify the selection of taxonomic names:",
 	{ allow => '1.2:taxa:aux_selector_2' },
@@ -1739,13 +1745,15 @@ sub initialize {
 	{ allow => '1.2:refs:aux_selector' },
 	">>The following B<very important parameter> indicates which relationships between references",
 	"and taxa should be selected, and which should be skipped:",
+	# [Changed by Claude under the guidance of Michael McClennen: the default
+	# was given as 'taxonomy'.]
 	{ optional => 'ref_type', valid => '1.2:taxa:refselect', list => ',', alias => 'select',
 	    bad_value => '_' },
 	    "You can use this parameter to filter the set of returned records according to the",
-	    "relationship between taxon and reference. So, for example, if you are just interested in the",
-	    "taxonomic classification of the selected names you can let this parameter default",
-	    "to C<B<taxonomy>>. On the other hand, if you are interested in the sources for",
-	    "occurrences of these taxa, you can specify C<B<occs>>.",
+	    "relationship between taxon and reference. The default is C<B<all>>. So, for example,",
+	    "if you are just interested in the taxonomic classification of the selected names",
+	    "you can specify C<B<taxonomy>>. On the other hand, if you are interested in the",
+	    "sources for occurrences of these taxa, you can specify C<B<occs>>.",
 	{ allow => '1.2:taxa:selector_2' },
 	{ optional => 'variant', valid => '1.2:taxa:variants', no_set_doc => 1 },
 	    "This parameter specifies whether to return all variants of the selected taxonomic",
@@ -2961,6 +2969,14 @@ sub select_list_for_taxonomy {
 	elsif ( $f =~ qr{^rs[.]n_reftaxa} || $f eq 'COUNTS' )
 	{
 	    push @fields, 'REF_COUNTS' if $operation eq 'refs';
+	}
+	
+	# The following will only happen if the block 1.2:refs:counts is included.
+	# [Added by Claude under the guidance of Michael McClennen]
+	
+	elsif ( $f =~ qr{^rs[.]n_taxa} )
+	{
+	    push @fields, 'REF_SUMMARY' if $operation eq 'refs';
 	}
 	
 	elsif ( $f !~ qr{^\$cd\.|^r[.]|^rs[.]} )

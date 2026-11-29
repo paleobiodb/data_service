@@ -1294,11 +1294,13 @@ sub initialize {
     	{ allow => '1.2:occs:all_records' },
 	">>The following B<very important parameter> allows you to select references that",
 	"have particular relationships to the taxa they mention, and skip others:",
+	# [Changed by Claude under the guidance of Michael McClennen: the default
+	# was given as 'taxonomy'.]
 	{ optional => 'ref_type', valid => '1.2:taxa:refselect', alias => 'select', list => ',',
 	  bad_value => '_' },
 	    "You can use this parameter to specify which kinds of references to retrieve.",
-	    "The default is C<B<taxonomy>>, which selects only those references which provide the",
-	    "authority and classification opinions for the selected taxa.",
+	    "The default is C<B<occs>>, which selects only those references from which",
+	    "occurrences were entered.",
 	    "The value of this attribute can be one or more of the following, separated by commas:",
         ">>The following parameters can be used to query for occurrences by a variety of criteria.",
 	"Except as noted below, you may use these in any combination.  If you do not specify B<C<all_records>>,",
