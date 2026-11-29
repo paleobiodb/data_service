@@ -16,8 +16,13 @@ module.exports = defineConfig({
 	reporter: [['list']],
 	use: {
 		baseURL: process.env.PBDB_BASE_URL || 'http://paleobiodb.local',
+		// Since Chromium 159, a page fulfilled by page.route is not treated as local, so
+		// its files on paleobiodb.local would be blocked by the local network access
+		// checks.
+		// [Changed by Claude under the guidance of Michael McClennen]
 		launchOptions: {
-			args: ['--host-resolver-rules=MAP paleobiodb.local 127.0.0.1'],
+			args: ['--host-resolver-rules=MAP paleobiodb.local 127.0.0.1',
+				   '--disable-features=LocalNetworkAccessChecks'],
 		},
 		trace: 'retain-on-failure',
 		actionTimeout: 10000,
