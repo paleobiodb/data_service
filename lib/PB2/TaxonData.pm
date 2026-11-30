@@ -312,7 +312,9 @@ sub initialize {
 	{ output => 'common_name', dwc_name => 'vernacularName', com_name => 'nm2', 
 	  if_block => 'common,full' },
 	    "The common (vernacular) name of this taxon, if any",
-	{ output => 'difference', com_name => 'tdf' },
+	# [Changed by Claude under the guidance of Michael McClennen: as in the block
+	# 1.2:taxa:basic, the fields of the accepted name are left out with 'acconly'.]
+	{ output => 'difference', com_name => 'tdf', not_block => 'acconly' },
 	    "If this name is either a junior synonym or is invalid for some reason,",
 	    "this field gives the reason.  The fields C<accepted_no>",
 	    "and C<accepted_name> then specify the name that should be used instead.",
@@ -325,18 +327,19 @@ sub initialize {
 	    "The nomenclatural status of this name, in the Darwin Core vocabulary.",
 	    "This field only appears if that vocabulary is selected.",
 	{ output => 'accepted_no', dwc_name => 'acceptedNameUsageID', pbdb_name => 'accepted_no', 
-	  com_name => 'acc' },
+	  com_name => 'acc', not_block => 'acconly' },
 	    "If this name is either a junior synonym or an invalid name, this field gives",
 	    "the identifier of the accepted name to be used in its place.  Otherwise, its value",
 	    "will be the same as C<orig_no>.  In the compact vocabulary, this field",
 	    "will be omitted in that case.",
-	{ output => 'accepted_rank', com_name => 'acr', data_type => 'mix' },
+	{ output => 'accepted_rank', com_name => 'acr', not_block => 'acconly',
+	  data_type => 'mix' },
 	    "If C<accepted_no> is different from C<orig_no>, this field",
 	    "gives the rank of the accepted name.  Otherwise, its value will",
 	    "be the same as C<taxon_rank>.  In the compact voabulary, this field",
 	    "will be omitted in that case.",
 	{ output => 'accepted_name', dwc_name => 'acceptedNameUsage', pbdb_name => 'accepted_name',
-	  com_name => 'acn' },
+	  com_name => 'acn', not_block => 'acconly' },
 	    "If C<accepted_no> is different from C<orig_no>, this field gives the",
 	    "accepted name.  Otherwise, its value will be",
 	    "the same as C<taxon_name>.  In the compact vocabulary, this field",
@@ -1157,9 +1160,12 @@ sub initialize {
 	    "Results are ordered chronologically by last appearance, oldest to youngest unless you add C<.asc>",
 	{ value => 'lastapp.asc', undocumented => 1 },
 	{ value => 'lastapp.desc', undocumented => 1 },
+	# [Changed by Claude under the guidance of Michael McClennen: this referred to
+	# occurrences. The default is now smallest first, as this said; it was largest
+	# first.]
 	{ value => 'agespan' },
-	    "Results are ordered based on the difference between the first and last appearances, starting",
-	    "with occurrences with the smallest spread (most precise temporal resolution) unless you add C<.desc>",
+	    "Results are ordered based on the difference between the first and last appearances,",
+	    "smallest to largest (most precise temporal resolution first) unless you add C<.desc>",
 	{ value => 'agespan.asc', undocumented => 1 },
 	{ value => 'agespan.desc', undocumented => 1 },
 	{ value => 'n_occs' },
@@ -1167,8 +1173,10 @@ sub initialize {
 	    "largest to smallest unless you add C<.asc>",
 	{ value => 'n_occs.asc', undocumented => 1 },
 	{ value => 'n_occs.desc', undocumented => 1 },
+	# [Changed by Claude under the guidance of Michael McClennen: this said 'oldest
+	# first', but the default is newest first.]
 	{ value => 'pubyr' },
-	    "Results are ordered by the year in which the name was first published, oldest first unless",
+	    "Results are ordered by the year in which the name was first published, newest first unless",
 	    "you add C<.asc>",
 	{ value => 'pubyr.asc', undocumented => 1 },
 	{ value => 'pubyr.desc', undocumented => 1 },
@@ -1999,7 +2007,12 @@ sub get_taxon {
 	die $request->exception(400, "Invalid taxon id '$taxon_no'")
 	    unless $taxon_no > 0 || $taxon_no =~ qr{ ^ [UN][A-Z] \d* $ }xs;
 	
-	if ( ! ref $taxon_no || $taxon_no->{type} eq 'unk' )
+	# A purely numeric identifier has the type of the parameter's validator, 'tid'.
+	# [Changed by Claude under the guidance of Michael McClennen: only the type 'unk'
+	# was checked, which numeric identifiers have not had since 2025, so 'exact' was
+	# ignored.]
+	
+	if ( ! ref $taxon_no || $taxon_no->{type} eq 'unk' || $taxon_no->{type} eq 'tid' )
 	{
 	    $options->{exact} = 1 if $request->clean_param('exact');
 	}
@@ -2118,11 +2131,17 @@ sub get_taxon {
     
     # Otherwise, register this result and add any requested auxiliary info.
     # If there is a 'B' flag, remove it since this makes no sense for a single result.
+    # The flag is set by process_flags from 'base_no' and 'is_base', so remove those.
+    # [Changed by Claude under the guidance of Michael McClennen: only the flag was
+    # removed, before process_flags set it again.]
     
     if ( $r->{flags} )
     {
 	$r->{flags} =~ s/B//;
     }
+    
+    delete $r->{base_no};
+    delete $r->{is_base};
     
     $request->single_result($r);
     $request->{main_sql} = $taxonomy->last_sql;
@@ -2377,9 +2396,17 @@ sub list_associated {
     # Then, determine the fields and options depending upon the type of
     # associated records we will be listing.
     
-    my $options = $request->generate_query_options($arg);
+    # [Changed by Claude under the guidance of Michael McClennen: $rel is passed, so that
+    # 'depth' is accepted with 'base_name' or 'rel=all_children'. Without it, 'depth' was
+    # always rejected.]
     
-    my @ref_filters = $request->generate_ref_filters;
+    my $options = $request->generate_query_options($arg, $rel);
+    
+    # [Changed by Claude under the guidance of Michael McClennen: except for opinions,
+    # 'published' is a taxon filter, applied by Taxonomy.pm.]
+    
+    my @ref_filters = $request->generate_ref_filters(undef, { no_published =>
+							      $arg ne 'opinions' });
     $options->{extra_filters} = \@ref_filters if @ref_filters;
     
     # Delete unused reference count fields.
@@ -2443,7 +2470,16 @@ sub list_associated {
     
     $request->add_warning(@warnings) if @warnings;
     
-    if ( $options->{return} eq 'stmt' )
+    # [Changed by Claude under the guidance of Michael McClennen: with 'show=none', no
+    # records are returned, as with refs/list. The count is still reported, if it was
+    # asked for.]
+    
+    if ( $arg eq 'refs' && $request->has_block('none') )
+    {
+	$result[0]->finish if $options->{return} eq 'stmt' && ref $result[0];
+    }
+    
+    elsif ( $options->{return} eq 'stmt' )
     {
 	$request->sth_result($result[0]) if $result[0];
     }
@@ -2524,6 +2560,27 @@ sub generate_query_options {
     if ( $record_type eq 'refs' )
     {
 	push @fields, 'REF_COUNTS' if $request->has_block('counts') || $request->output_format eq 'ris';
+	
+	# The block 'collcounts' needs a collection, as for refs/single.
+	# [Added by Claude under the guidance of Michael McClennen]
+	
+	if ( $request->has_block('1.2:refs:collcounts') )
+	{
+	    my $count_id = $request->clean_param('count_id');
+	    
+	    die $request->exception(400, "You must specify the parameter 'count_id' with " .
+				    "'show=collcounts'") unless $count_id;
+	    
+	    $options->{count_id} = $count_id;
+	}
+	
+	# The block 'authorlist', which 'edit' includes, runs a query for each reference.
+	# So the main query must not be streamed, or these queries would fail with
+	# "Commands out of sync".
+	# [Added by Claude under the guidance of Michael McClennen]
+	
+	$options->{no_stream} = 1 if $request->has_block('authorlist') ||
+	    $request->has_block('1.2:refs:edit');
     }
     
     $options->{fields} = \@fields;
@@ -2823,16 +2880,18 @@ sub generate_query_options {
 	    }
 	
 	    # The following options default to ascending.
+	    # [Changed by Claude under the guidance of Michael McClennen: 'agespan'
+	    # defaulted to descending, so that the least precise taxa came first.]
 	
 	    if ( $term eq 'hierarchy' || $term eq 'name' || $term eq 'childname' ||
-		 $term eq 'author' || $term eq 'ref' || $term eq 'optype' )
+		 $term eq 'author' || $term eq 'ref' || $term eq 'optype' || $term eq 'agespan' )
 	    {
 		$dir ||= 'asc';
 	    }
 	
 	    # The following options default to descending.
 	
-	    elsif ( $term eq 'pubyr' || $term eq 'firstapp' || $term eq 'lastapp' || $term eq 'agespan' || $term eq 'basis' ||
+	    elsif ( $term eq 'pubyr' || $term eq 'firstapp' || $term eq 'lastapp' || $term eq 'basis' ||
 		    $term eq 'size' || $term eq 'extsize' || $term eq 'n_occs' || $term eq 'extant' ||
 		    $term eq 'created' || $term eq 'modified' )
 	    {
@@ -2877,7 +2936,11 @@ sub generate_query_options {
 	    
 	    # The following options default to descending.
 	    
-	    elsif ( $term eq 'pubyr' || $term eq 'created' || $term eq 'modified' )
+	    # [Changed by Claude under the guidance of Michael McClennen: 'rank' was
+	    # documented but not recognized.]
+	    
+	    elsif ( $term eq 'pubyr' || $term eq 'created' || $term eq 'modified' ||
+		    $term eq 'rank' )
 	    {
 		$dir ||= 'desc';
 	    }
@@ -2979,7 +3042,15 @@ sub select_list_for_taxonomy {
 	    push @fields, 'REF_SUMMARY' if $operation eq 'refs';
 	}
 	
-	elsif ( $f !~ qr{^\$cd\.|^r[.]|^rs[.]} )
+	# The following will only happen if the block 1.2:refs:collcounts is included.
+	# [Added by Claude under the guidance of Michael McClennen]
+	
+	elsif ( $f =~ qr{^rcco[.]} )
+	{
+	    push @fields, 'REF_COLLCOUNTS' if $operation eq 'refs';
+	}
+	
+	elsif ( $f !~ qr{^\$cd\.|^r[.]|^rs[.]|^rcc[os][.]} )
 	{
 	    push @fields, $f;
 	}
@@ -4169,11 +4240,15 @@ sub process_difference {
 	}
     }
     
-    # If the accepted name exists and is different from the identified name,
-    # there will be one or more reasons why.
+    # If the accepted name exists and is different from the identified name, or is
+    # the name of a different taxon, there will be one or more reasons why.
+    # [Changed by Claude under the guidance of Michael McClennen: a synonym with the
+    # same name as its senior synonym got no 'difference'.]
     
     elsif ( $record->{taxon_name} && $record->{accepted_name} &&
-	    $record->{taxon_name} ne $record->{accepted_name} )
+	    ( $record->{taxon_name} ne $record->{accepted_name} ||
+	      $record->{orig_no} && $record->{accepted_no} &&
+	      $record->{orig_no} ne $record->{accepted_no} ) )
     {
 	my @reasons;
 	

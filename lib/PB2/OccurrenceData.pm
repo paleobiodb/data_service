@@ -801,6 +801,8 @@ sub initialize {
 	    "unless you add C<.asc>",
 	{ value => 'agespan.asc', undocumented => 1 },
 	{ value => 'agespan.desc', undocumented => 1 },
+	# [Changed by Claude under the guidance of Michael McClennen: the default is now
+	# smallest first, as this said; it was largest first.]
 	{ value => 'agespan' },
 	    "Results are ordered based on the difference between the early and late age bounds,",
 	    "starting with occurrences with the smallest spread (most precise temporal resolution)",
@@ -2574,6 +2576,14 @@ sub list_occs_taxa {
     $request->strict_check;
     $request->extid_check;
     
+    # The parameter 'depth' selects taxa by their depth below the base taxa, so it needs
+    # them. [Added by Claude under the guidance of Michael McClennen]
+    
+    die $request->exception(400, "If you specify 'depth', you must also specify " .
+			    "'base_name' or 'base_id'")
+	if $request->clean_param('depth') &&
+	    ! ( ref $request->{my_base_taxa} eq 'ARRAY' && @{$request->{my_base_taxa}} );
+    
     # Determine which extra tables, if any, must be joined to the query.  Then
     # construct the query.
     
@@ -2984,6 +2994,26 @@ sub list_occs_associated {
     
     push @filters, $access_filter;
     
+    # The parameter 'depth' needs base taxa, which are selected with their subtrees. If
+    # the query is done here rather than by Taxonomy.pm, it selects the occurrences whose
+    # taxa are at most that many levels below a base taxon, as Taxonomy.pm does.
+    # [Added by Claude under the guidance of Michael McClennen]
+    
+    my $has_base = ref $request->{my_base_taxa} eq 'ARRAY' && @{$request->{my_base_taxa}};
+    my $depth = $request->clean_param('depth');
+    
+    die $request->exception(400, "If you specify 'depth', you must also specify " .
+			    "'base_name' or 'base_id'")
+	if $depth && ! $has_base;
+    
+    if ( $depth && ! $use_taxonomy )
+    {
+	my $taxonomy = Taxonomy->new($dbh, 'taxon_trees');
+	
+	push @filters, $taxonomy->depth_filter($request->{my_base_taxa}, { depth => $depth });
+	$inner_tables->{t} = 1;
+    }
+    
     my $filter_string = join(' and ', @filters);
     
     # If we do want taxonomy references, we must constuct a temporary table of
@@ -2997,11 +3027,18 @@ sub list_occs_associated {
 	$request->strict_check;
 	$request->extid_check;
 	
+	# The table can hold more than one identification of each occurrence, for the
+	# parameter 'idtype'. [Changed by Claude under the guidance of Michael McClennen:
+	# the key was occurrence_no alone, so with 'idtype=all' or 'reid' only one
+	# arbitrary identification of each occurrence was kept, and the taxa of the
+	# others were lost.]
+	
 	$dbh->do("DROP TABLE IF EXISTS occ_list");
 	$dbh->do("CREATE TEMPORARY TABLE occ_list (
-			occurrence_no int unsigned not null primary key,
+			occurrence_no int unsigned not null,
 			taxon_no int unsigned not null,
-			orig_no int unsigned not null ) engine=memory");
+			orig_no int unsigned not null,
+			primary key using btree (occurrence_no, taxon_no) ) engine=memory");
 	
 	$PBData::DROP_TABLE = 'occ_list';
 	
@@ -3023,7 +3060,14 @@ sub list_occs_associated {
 	# This routine will only take into account parameters relevant to
 	# selecting taxa.
 	
-	my $options = PB2::TaxonData::generate_query_options($request, $record_type);
+	# The base taxa, if any, are selected with their subtrees. So 'depth' is accepted
+	# when they are given, as for 'rel=all_children'.
+	# [Changed by Claude under the guidance of Michael McClennen: no relationship was
+	# passed, so 'depth' was always rejected.]
+	
+	my $rel = $has_base ? 'all_children' : undef;
+	
+	my $options = PB2::TaxonData::generate_query_options($request, $record_type, $rel);
 	
 	# We need to remove the options 'min_ma' and 'max_ma' if they were
 	# specified, because these overlap with the parameters of the same name

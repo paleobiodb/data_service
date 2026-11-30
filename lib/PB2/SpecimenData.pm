@@ -1199,8 +1199,12 @@ sub list_specimens_associated {
     # in order to select the proper result set.  We have to include table 'o'
     # so that the proper identification filter (idtype) is added to the query
     # by generateOccFilters.
+    # [Changed by Claude under the guidance of Michael McClennen: generateOccFilters is
+    # called with table 'ss', so 'ss' must be included too. Without it, the default
+    # 'idtype=latest' was not applied, and the references of every identification of
+    # each specimen were returned.]
     
-    my $inner_tables = { o => 1 };
+    my $inner_tables = { o => 1, ss => 1 };
     
     my @filters = $request->generateMainFilters('list', 'c', $inner_tables);
     push @filters, $request->generate_common_filters( { specs => 'ss', occs => 'o', refs => 'ignore' } );
@@ -1230,6 +1234,26 @@ sub list_specimens_associated {
     
     push @filters, "(ss.occurrence_no = 0 or $access_filter)";
     
+    # The parameter 'depth' needs base taxa, which are selected with their subtrees. If
+    # the query is done here rather than by Taxonomy.pm, it selects the specimens whose
+    # taxa are at most that many levels below a base taxon, as Taxonomy.pm does.
+    # [Added by Claude under the guidance of Michael McClennen]
+    
+    my $has_base = ref $request->{my_base_taxa} eq 'ARRAY' && @{$request->{my_base_taxa}};
+    my $depth = $request->clean_param('depth');
+    
+    die $request->exception(400, "If you specify 'depth', you must also specify " .
+			    "'base_name' or 'base_id'")
+	if $depth && ! $has_base;
+    
+    if ( $depth && ! $use_taxonomy )
+    {
+	my $taxonomy = Taxonomy->new($dbh, 'taxon_trees');
+	
+	push @filters, $taxonomy->depth_filter($request->{my_base_taxa}, { depth => $depth });
+	$inner_tables->{t} = 1;
+    }
+    
     my $filter_string = join(' and ', @filters);
     
     # If we do want taxonomy references, we must constuct a temporary table of
@@ -1243,22 +1267,35 @@ sub list_specimens_associated {
 	$request->strict_check;
 	$request->extid_check;
 	
+	# The table can hold more than one identification of each specimen, for the
+	# parameter 'idtype'. [Changed by Claude under the guidance of Michael McClennen:
+	# the key was specimen_no alone, so with 'idtype=all' or 'reid' only one
+	# arbitrary identification of each specimen was kept, and the taxa of the
+	# others were lost.]
+	
 	$dbh->do("DROP TABLE IF EXISTS spec_list");
 	$dbh->do("CREATE TEMPORARY TABLE spec_list (
-			specimen_no int unsigned not null primary key,
+			specimen_no int unsigned not null,
 			occurrence_no int unsigned not null,
 			taxon_no int unsigned not null,
-			orig_no int unsigned not null ) engine=memory");
+			orig_no int unsigned not null,
+			primary key using btree (specimen_no, taxon_no) ) engine=memory");
 	
 	$PBData::DROP_TABLE = 'spec_list';
 	
 	my $inner_join_list = $request->generateJoinList('c', $inner_tables);
 	
+	# The tables are joined as in the queries below that do not use Taxonomy.pm.
+	# [Changed by Claude under the guidance of Michael McClennen: the occurrence
+	# matrix was joined after the specimen table, so 'using (occurrence_no)' was
+	# ambiguous and every request got a 500 response. It was also an inner join,
+	# which would have left out the specimens that have no occurrence.]
+	
 	$sql = "INSERT IGNORE INTO spec_list
 		SELECT ss.specimen_no, ss.occurrence_no, ss.taxon_no, ss.orig_no FROM $TABLE{SPECIMEN_MATRIX} as ss
+			LEFT JOIN $TABLE{OCCURRENCE_MATRIX} as o using (occurrence_no)
 			JOIN $TABLE{SPECIMEN_DATA} as sp using (specimen_no)
-			JOIN $TABLE{OCCURRENCE_MATRIX} as o using (occurrence_no)
-			JOIN $TABLE{COLLECTION_MATRIX} as c using (collection_no)
+			LEFT JOIN $TABLE{COLLECTION_MATRIX} as c using (collection_no)
 			LEFT JOIN $TABLE{AUTHORITY_DATA} as a on a.taxon_no = ss.taxon_no
 			$inner_join_list
 		WHERE $filter_string";
@@ -1273,7 +1310,14 @@ sub list_specimens_associated {
 	# This routine will only take into account parameters relevant to
 	# selecting taxa.
 	
-	my $options = PB2::TaxonData::generate_query_options($request, $record_type);
+	# The base taxa, if any, are selected with their subtrees. So 'depth' is accepted
+	# when they are given, as for 'rel=all_children'.
+	# [Changed by Claude under the guidance of Michael McClennen: no relationship was
+	# passed, so 'depth' was always rejected.]
+	
+	my $rel = $has_base ? 'all_children' : undef;
+	
+	my $options = PB2::TaxonData::generate_query_options($request, $record_type, $rel);
 	
 	# We need to remove the options 'min_ma' and 'max_ma' if they were
 	# specified, because these overlap with the parameters of the same name

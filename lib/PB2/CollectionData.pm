@@ -5710,9 +5710,12 @@ sub generate_order_clause {
 	    $tables->{$at} = 1;
 	}
 	
+	# The most precise records come first unless '.desc' is given.
+	# [Changed by Claude under the guidance of Michael McClennen: it was 'desc'.]
+	
 	elsif ( $term eq 'agespan' )
 	{
-	    $dir ||= 'desc';
+	    $dir ||= 'asc';
 	    push @exprs, "($at.early_age - $at.late_age) $dir",
 	    $tables->{$at} = 1;
 	}

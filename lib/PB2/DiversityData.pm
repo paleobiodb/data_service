@@ -1006,6 +1006,14 @@ sub generate_taxon_table_full {
     
     my $options = $request->generate_occs_taxa_options;
     
+    # If 'depth' was specified, get the depth of each taxon in the taxonomic hierarchy, so
+    # that the taxa are selected as for taxa/list.
+    # [Added by Claude under the guidance of Michael McClennen]
+    
+    my $depth = $request->clean_param('depth');
+    
+    $request->get_taxon_depths if $depth;
+    
     # Now traverse the tree again and produce the appropriate output.
     
     $container_was_set = undef;
@@ -1015,6 +1023,11 @@ sub generate_taxon_table_full {
     
     foreach my $base_no ( @sorted_taxa )
     {
+	# With 'depth', only the taxa at most that many levels below this base taxon are
+	# returned. [Added by Claude under the guidance of Michael McClennen]
+	
+	$options->{max_depth} = ($taxon_node{$base_no}{depth} || 0) + $depth if $depth;
+	
 	$request->add_result_records($options, $base_no, 0);
     }
     
@@ -1177,6 +1190,33 @@ sub get_upper_taxa {
 	# from the currently selected set rather than using the global count.
 	
 	$taxon_node{$taxon_no}{n_occs} = 0;
+    }
+}
+
+
+# get_taxon_depths ( )
+#
+# Fill in the depth in the taxonomic hierarchy of each node in %taxon_node that
+# represents a taxon. The other nodes, which represent unspecified taxa, are left alone.
+# [Added by Claude under the guidance of Michael McClennen]
+
+sub get_taxon_depths {
+    
+    my ($request) = @_;
+    
+    my $dbh = $request->get_connection;
+    my $tree_table = $request->{my_taxonomy}{TREE_TABLE};
+    
+    my @taxon_nos = grep { /^\d+$/ } keys %taxon_node;
+    
+    while ( my @batch = splice(@taxon_nos, 0, 500) )
+    {
+	my $id_list = join(',', @batch);
+	
+	my $rows = $dbh->selectall_arrayref("
+		SELECT orig_no, depth FROM $tree_table WHERE orig_no in ($id_list)");
+	
+	$taxon_node{$_->[0]}{depth} = $_->[1] foreach @$rows;
     }
 }
 
@@ -1516,6 +1556,17 @@ sub add_result_records {
     
     my $rank = $node->{taxon_rank};
     return if $rank < $request->{my_reso_rank};
+    
+    # Skip any taxon more than the specified number of levels below the base taxon, and
+    # its subtaxa. A node that is not in the taxonomic hierarchy, such as an unspecified
+    # family, counts as one level below the node that contains it.
+    # [Added by Claude under the guidance of Michael McClennen]
+    
+    if ( defined $options->{max_depth} )
+    {
+	$node->{depth} //= $taxon_node{$container_no}{depth} + 1 if $container_no;
+	return if defined $node->{depth} && $node->{depth} > $options->{max_depth};
+    }
     
     # Skip any taxon that falls below the minimum specified rank.
     
