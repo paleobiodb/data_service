@@ -1264,7 +1264,13 @@ sub initialize {
 	    "Results are ordered by the date the record was last modified",
 	    "most recent first unless you add C<.asc>",
 	{ value => 'modified.asc', undocumented => 1 },
-	{ value => 'modified.desc', undocumented => 1 });
+	{ value => 'modified.desc', undocumented => 1 },
+	# [Added by Claude under the guidance of Michael McClennen]
+	{ value => 'id' },
+	    "Results are ordered by opinion identifier, lowest first unless you add C<.desc>.",
+	    "This is the default for L<opinions/list|node:opinions/list>.",
+	{ value => 'id.asc', undocumented => 1 },
+	{ value => 'id.desc', undocumented => 1 });
     
     $ds->define_set('1.2:taxa:rel' =>
 	{ value => 'exact' },
@@ -1967,8 +1973,10 @@ sub initialize {
 	{ allow => '1.2:opinions:display' }, 
 	{ allow => '1.2:special_params' },
 	"^You can also use any of the L<special parameters|node:special> with this request.",
-	"If the parameter B<C<order>> is not specified, the results are ordered by year of",
-	"publication and the last name of the author.");
+	# [Changed by Claude under the guidance of Michael McClennen: this said that they
+	# were ordered by year of publication and the last name of the author.]
+	"If the parameter B<C<order>> is not specified, the results are ordered by",
+	"opinion identifier.");
     
     # Determine which fields are available in this version of the database.
     
@@ -2137,8 +2145,28 @@ sub get_taxon {
     
     unless ( $r )
     {
-	die $request->exception(404, "Unknown taxon id '$taxon_no'")
-	    unless ref $r;
+	# With 'acconly', the name may exist but not be an accepted name. In that case,
+	# say so, and give the accepted name.
+	# [Added by Claude under the guidance of Michael McClennen: the error was
+	# "Unknown taxon id", although the identifier was valid.]
+	
+	if ( $options->{status} && $options->{status} eq 'accepted' )
+	{
+	    my %any_status = %$options;
+	    delete $any_status{status};
+	    
+	    my ($n) = $taxonomy->list_taxa_simple($taxon_no, \%any_status);
+	    
+	    if ( ref $n )
+	    {
+		my $message = "The taxonomic name '$n->{taxon_name}' is not an accepted version";
+		$message .= "; the accepted name is '$n->{accepted_name}'" if $n->{accepted_name};
+		
+		die $request->exception(404, $message);
+	    }
+	}
+	
+	die $request->exception(404, "Unknown taxon id '$taxon_no'");
     }
     
     # Otherwise, register this result and add any requested auxiliary info.
@@ -2517,6 +2545,12 @@ sub list_opinions {
     my $options = $request->generate_query_options('opinions');
     my $base;
     
+    # If no order was given, the opinions are ordered by identifier, as for the other
+    # list operations. [Added by Claude under the guidance of Michael McClennen: they
+    # were returned in no particular order.]
+    
+    $options->{order} ||= 'id';
+    
     if ( @opinion_nos )
     {
 	$base = \@opinion_nos;
@@ -2893,9 +2927,11 @@ sub generate_query_options {
 	    # The following options default to ascending.
 	    # [Changed by Claude under the guidance of Michael McClennen: 'agespan'
 	    # defaulted to descending, so that the least precise taxa came first.]
+	    # [Added by Claude under the guidance of Michael McClennen: 'id', for opinions.]
 	
 	    if ( $term eq 'hierarchy' || $term eq 'name' || $term eq 'childname' ||
-		 $term eq 'author' || $term eq 'ref' || $term eq 'optype' || $term eq 'agespan' )
+		 $term eq 'author' || $term eq 'ref' || $term eq 'optype' || $term eq 'agespan' ||
+		 $term eq 'id' )
 	    {
 		$dir ||= 'asc';
 	    }

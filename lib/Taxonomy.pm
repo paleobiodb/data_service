@@ -1734,7 +1734,13 @@ sub list_associated {
 		$force = " force index ($1)";
 	    }
 	    
-	    my $query_core = "$op_cache as o
+	    # The same is true for the order by identifier, which is the default for
+	    # opinions/list. [Added by Claude under the guidance of Michael McClennen]
+	    
+	    my $force_o = $order_expr && $order_expr =~ /^order by o\.opinion_no/i
+		? " force index (opinion_no)" : '';
+	    
+	    my $query_core = "$op_cache as o$force_o
 			JOIN $op_table as oo$force using (opinion_no)
 			JOIN $auth_table as a on a.taxon_no = o.child_spelling_no
 			LEFT JOIN $tree_table as t on t.orig_no = o.orig_no
