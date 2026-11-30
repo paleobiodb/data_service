@@ -1461,12 +1461,11 @@ sub list_associated {
 	$auth_expr = 'a.taxon_no = base.taxon_no';
     }
     
-    # The filter 'published' tests the reference in which each reported name was
-    # published. For opinions, it is left as it was, because the parameter 'published' of
-    # taxa/opinions also selects opinions from published sources.
+    # The filter 'published' tests both the reference in which each reported name was
+    # published and the reference or opinion being listed. See taxon_filters.
     # [Added by Claude under the guidance of Michael McClennen]
     
-    $inner_tables->{published_alias} = $taxa_alias unless $record_type eq 'opinions';
+    $inner_tables->{published_alias} = $taxa_alias;
     
     # Set filter clauses based on the specified options
     
@@ -4357,10 +4356,11 @@ sub taxon_filters {
     }
     
     # [Changed by Claude under the guidance of Michael McClennen: if 'published_alias' is
-    # given, the filter tests the reference of the authority record joined under that
-    # alias. In list_associated, 'r' is the reference being listed rather than the one in
-    # which each taxon was named. The filter is a subquery, because the authority record
-    # may be joined after the joins that the filters need.]
+    # given, as by list_associated, 'yes' selects the records whose own reference 'r' is
+    # published and whose taxon was named in a published reference, and 'no' selects all
+    # of the others. The taxon's reference is that of the authority record joined under
+    # that alias, tested in a subquery because that record may be joined after the joins
+    # that the filters need.]
     
     if ( $options->{published} && $tables_ref->{published_alias} )
     {
@@ -4370,12 +4370,13 @@ sub taxon_filters {
 	
 	if ( $options->{published} eq 'yes' )
 	{
-	    push @filters, "not exists ($unpublished)";
+	    push @filters, "not exists ($unpublished)",
+		"(r.publication_type <> 'unpublished' or r.publication_type is null)";
 	}
 	
 	elsif ( $options->{published} eq 'no' )
 	{
-	    push @filters, "exists ($unpublished)";
+	    push @filters, "(exists ($unpublished) or r.publication_type = 'unpublished')";
 	}
     }
     

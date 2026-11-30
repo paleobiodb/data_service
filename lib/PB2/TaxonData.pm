@@ -1554,9 +1554,16 @@ sub initialize {
 	     "above the base taxon or taxa in the taxonomic hierarchy.  You can use this",
 	     "parameter if you want to print out a portion of the taxonomic hierarchy centered",
 	     "upon a higher taxon wihtout printing out its entire subtree.",
+	# [Added by Claude under the guidance of Michael McClennen: the meaning for the
+	# operations that list references or opinions.]
 	{ optional => 'published', valid => FLAG_VALUE },
 	    "Selects only taxa named in published sources. If the value C<NO> is given,",
-	    "selects only taxa whose names derive from unpublished sources.");
+	    "selects only taxa whose names derive from unpublished sources.",
+	    "With L<taxa/refs|node:taxa/refs>, L<taxa/byref|node:taxa/byref>, and",
+	    "L<taxa/opinions|node:taxa/opinions>, the value C<YES> selects only the published",
+	    "references or opinions about taxa named in published sources, and C<NO> selects",
+	    "all of the others: those about taxa named in unpublished sources, and the",
+	    "unpublished references or opinions about any taxa.");
     
     $ds->define_ruleset('1.2:taxa:occ_list_filter' =>
 	{ param => 'taxon_status', valid => '1.2:taxa:status', default => 'all' },
@@ -1622,9 +1629,14 @@ sub initialize {
 	    "Selects only opinions published during the indicated year or range of years.",
 	    "Note that the opinion publication year may be different from the publication",
 	    "year of the reference from which the opinion was entered.",
+	# [Added by Claude under the guidance of Michael McClennen: the meaning for
+	# taxa/opinions and occs/opinions.]
 	{ optional => 'published', valid => FLAG_VALUE },
 	    "Selects only opinions from published sources. If the value C<NO> is given,",
-	    "selects only opinions from unpublished sources.");
+	    "selects only opinions from unpublished sources. With L<taxa/opinions|node:taxa/opinions>",
+	    "and L<occs/opinions|node:occs/opinions>, the value C<YES> also requires that the",
+	    "taxon was named in a published source, and C<NO> also selects every opinion about",
+	    "a taxon named in an unpublished source.");
     
     $ds->define_ruleset('1.2:opinions:display' => 
 	{ optional => 'SPECIAL(show)', valid => '1.2:opinions:output_map', list => ','},
@@ -2402,11 +2414,10 @@ sub list_associated {
     
     my $options = $request->generate_query_options($arg, $rel);
     
-    # [Changed by Claude under the guidance of Michael McClennen: except for opinions,
-    # 'published' is a taxon filter, applied by Taxonomy.pm.]
+    # [Changed by Claude under the guidance of Michael McClennen: 'published' tests both
+    # the taxa and the references or opinions, so it is applied by Taxonomy.pm.]
     
-    my @ref_filters = $request->generate_ref_filters(undef, { no_published =>
-							      $arg ne 'opinions' });
+    my @ref_filters = $request->generate_ref_filters(undef, { no_published => 1 });
     $options->{extra_filters} = \@ref_filters if @ref_filters;
     
     # Delete unused reference count fields.

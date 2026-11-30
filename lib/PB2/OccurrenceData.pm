@@ -1233,6 +1233,8 @@ sub initialize {
 	#     "the results more finely, displaying lower-level taxa.",
 	">>The parameters accepted by this operation are the same as those accepted by",
 	"L<node:occs/list>.  Except as noted, you can use them in any combination.",
+	# [Added by Claude under the guidance of Michael McClennen]
+	"The parameter B<C<published>> is not accepted.",
 	{ allow => '1.2:occs:prev_selector' },
     	{ allow => '1.2:main_selector' },
 	{ allow => '1.2:interval_selector' },
@@ -2641,6 +2643,14 @@ sub prevalence {
 
     my ($request) = @_;
     
+    # The parameter 'published' is not accepted by this operation. It is in the ruleset
+    # '1.2:main_selector', which other operations share.
+    # [Added by Claude under the guidance of Michael McClennen]
+    
+    die $request->exception(400, "The parameter 'published' is not accepted by this " .
+			    "operation")
+	if $request->param_given('published');
+    
     # Get a database handle by which we can make queries.
     
     my $dbh = $request->get_connection;
@@ -2979,8 +2989,18 @@ sub list_occs_associated {
     
     my $inner_tables = { o => 1 };
     
-    my @filters = $request->generateMainFilters('list', 'c', $inner_tables);
-    push @filters, $request->generate_ref_filters($inner_tables);
+    # For occs/opinions, 'published' selects the opinions as for taxa/opinions: by the
+    # opinion's reference and the reference in which its taxon was named, and not by the
+    # references of the occurrences. It is applied by Taxonomy.pm. For the other
+    # operations it selects the occurrences based on published or unpublished sources.
+    # [Added by Claude under the guidance of Michael McClennen]
+    
+    my $taxa_published = $record_type eq 'opinions';
+    
+    my @filters = $request->generateMainFilters('list', 'c', $inner_tables,
+						{ no_published => $taxa_published });
+    push @filters, $request->generate_ref_filters($inner_tables,
+						  { no_published => $taxa_published });
     push @filters, $request->generate_refno_filter('o');
     push @filters, $request->generate_common_filters( { occs => 'o', colls => 'cc', refs => 'r',
 						        taxa => 'a' }, $inner_tables );
@@ -3076,6 +3096,11 @@ sub list_occs_associated {
 	delete $options->{min_ma};
 	delete $options->{max_ma};
 	
+	# The option 'published' is used only for occs/opinions; see above.
+	# [Added by Claude under the guidance of Michael McClennen]
+	
+	delete $options->{published} unless $taxa_published;
+	
 	# For the 'occs/taxabyref' operation, override the default reference
 	# type. If none was explicitly specified, use 'occs'.
 	
@@ -3087,7 +3112,8 @@ sub list_occs_associated {
 	# If we have reference filters, include them in the options.
 	
 	my $ref_tables = { };
-	my @ref_filters = $request->generate_ref_filters($ref_tables);
+	my @ref_filters = $request->generate_ref_filters($ref_tables,
+							 { no_published => $taxa_published });
 	push @ref_filters, $request->generate_common_filters( { refs => 'r', 
 								occs => 'ignore', 
 								taxa => 'ignore' } );

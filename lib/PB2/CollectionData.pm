@@ -3370,7 +3370,12 @@ sub generateAccessFilter {
 
 sub generateMainFilters {
 
-    my ($request, $op, $mt, $tables) = @_;
+    # [Changed by Claude under the guidance of Michael McClennen: the options hash was
+    # added. If 'no_published' is set, the parameter 'published' is left for the caller.]
+    
+    my ($request, $op, $mt, $tables, $options) = @_;
+    
+    $options ||= { };
     
     my $dbh = $request->get_connection;
     my $taxonomy = $request->{my_taxonomy} ||= Taxonomy->new($dbh, 'taxon_trees');
@@ -5150,7 +5155,7 @@ sub generateMainFilters {
     
     # Check for parameter 'published'.
     
-    if ( $request->param_given('published') )
+    if ( $request->param_given('published') && ! $options->{no_published} )
     {
 	my $published = $request->clean_param('published');
 	
@@ -5163,6 +5168,14 @@ sub generateMainFilters {
 	{
 	    push @filters, "r.publication_type = 'unpublished'";
 	}
+	
+	# The filter needs the table 'refs', which is not in the summary tables.
+	# [Added by Claude under the guidance of Michael McClennen: without it,
+	# occs/taxa, occs/diversity, and colls/summary got a 500 response, and
+	# occs/quickdiv ignored the parameter.]
+	
+	$tables->{r} = 1;
+	$tables->{non_summary} = 1;
     }
     
     # Check for parameter 'metadata'.
