@@ -597,7 +597,10 @@ subtest 'list_refs order' => sub {
     check_order($taxonomy, \@t1a, 'r_al1', 'str', 'asc') or fail('order author default');
     check_order($taxonomy, \@t1b, 'r_al1', 'str', 'desc') or fail('order author desc');
     
-    check_order($taxonomy, \@t2a, 'r_pubyr', 'num', 'asc') or fail('order pubyr default');
+    # [Changed by Claude under the guidance of Michael McClennen: the default is now
+    # newest first, as in every operation.]
+    
+    check_order($taxonomy, \@t2a, 'r_pubyr', 'num', 'desc') or fail('order pubyr default');
     check_order($taxonomy, \@t2b, 'r_pubyr', 'num', 'asc') or fail('order pubyr asc');
     check_order($taxonomy, \@t2c, 'r_pubyr', 'num', 'desc') or fail('order pubyr desc');
     

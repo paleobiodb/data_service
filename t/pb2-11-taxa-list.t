@@ -2862,12 +2862,14 @@ subtest 'sort order' => sub {
     $T->check_order( \@r4c, 'fea', '<=', 'nam', "order firstapp.asc" );
     $T->check_order( \@r4d, 'lla', '<=', 'nam', "order lastapp.asc" );
     
-    # Check 'agespan'.
+    # Check 'agespan'. The default is smallest first.
+    # [Changed by Claude under the guidance of Michael McClennen: the default was largest
+    # first, so the second request checked '.asc' rather than '.desc'.]
     
     my @r5a = $T->fetch_records("/taxa/list.json?base_name=$NAME_1&order=agespan&show=app",
 				"order agespan");
-    my @r5b = $T->fetch_records("/taxa/list.json?base_name=$NAME_1&order=agespan.asc&show=app",
-				"order agespan.asc");
+    my @r5b = $T->fetch_records("/taxa/list.json?base_name=$NAME_1&order=agespan.desc&show=app",
+				"order agespan.desc");
     
     foreach my $r ( @r5a, @r5b )
     {
@@ -2879,8 +2881,8 @@ subtest 'sort order' => sub {
 	}
     }
     
-    $T->check_order( \@r5a, 'agespan', '>=', 'nam', "order agespan" );
-    $T->check_order( \@r5b, 'agespan', '<=', 'nam', "order agespan.asc" );
+    $T->check_order( \@r5a, 'agespan', '<=', 'nam', "order agespan" );
+    $T->check_order( \@r5b, 'agespan', '>=', 'nam', "order agespan.desc" );
     
     # Check 'n_occs'.
     

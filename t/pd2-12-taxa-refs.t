@@ -20,11 +20,12 @@ use strict;
 use feature 'unicode_strings';
 use feature 'fc';
 
-use Test::More tests => 16;
+use Test::More tests => 25;
 
 use lib qw(lib ../lib t);
 
 use Tester;
+use Unicode::Normalize qw(NFD);
 
 
 # Use the following taxa in the tests. If these ever become unsuitable, they can be
@@ -54,6 +55,11 @@ my %RTP_CODES = ( auth => 'A', var => 'A,V', class => 'C', ops => 'C,U',
 # following tests.
 
 my $T = Tester->new({ prefix => 'data1.2' });
+
+# Make sure that the test server is using the real session data, so that names of people
+# can be looked up. A test file run earlier may have left the test session data enabled.
+
+$T->test_mode('session_data', 'disable') || BAIL_OUT("could not deselect test session data");
 
 
 # Return the values of the specified field from a list of records.
@@ -103,6 +109,37 @@ sub same_set_ok {
 	diag("    " . scalar(@only1) . " only in the first, for example '$only1[0]'") if @only1;
 	diag("    " . scalar(@only2) . " only in the second, for example '$only2[0]'") if @only2;
     }
+}
+
+
+# Return a string with case, accents, and trailing spaces removed, so that values can be
+# compared the way the database collation compares them.
+
+sub fold {
+    
+    my $s = NFD(shift // '');
+    $s =~ s/\pM//g;
+    $s =~ s/\s+$//;
+    
+    return fc $s;
+}
+
+
+# Check that two lists contain the same values in the same order. If not, report the first
+# position at which they differ.
+
+sub same_list_ok {
+    
+    my ($list1, $list2, $message) = @_;
+    
+    local $Test::Builder::Level = $Test::Builder::Level + 1;
+    
+    my $last = @$list1 > @$list2 ? $#$list1 : $#$list2;
+    my ($i) = grep { ($list1->[$_] // '') ne ($list2->[$_] // '') } 0..$last;
+    
+    ok( ! defined $i, $message ) ||
+	diag("    they differ at position $i: '" . ($list1->[$i] // '') . "' and '" .
+	     ($list2->[$i] // '') . "'");
 }
 
 
@@ -211,7 +248,7 @@ subtest 'reference types' => sub {
     
     my @all_ids = field_values('oid', @all);
     
-    # The default is 'all'. [The documentation says that it is 'taxonomy'.]
+    # The default is 'all'.
     
     my @default = $T->fetch_records("/taxa/refs.json?base_name=$SUBTREE_1", "default");
     
@@ -310,6 +347,221 @@ subtest 'counts' => sub {
 };
 
 
+# Check the output blocks that add fields to the references, or change them.
+
+subtest 'output blocks' => sub {
+    
+    my @base = $T->fetch_records("/taxa/refs.json?base_name=$SUBTREE_1", "base");
+    
+    return unless @base;
+    
+    # 'formatted' replaces the separate fields with a formatted reference, and 'both'
+    # gives both.
+    
+    my @rf = $T->fetch_records("/taxa/refs.json?base_name=$SUBTREE_1&show=formatted",
+			       "show=formatted");
+    my @rb = $T->fetch_records("/taxa/refs.json?base_name=$SUBTREE_1&show=both",
+			       "show=both");
+    
+    same_list_ok( [ field_values('oid', @rf) ], [ field_values('oid', @base) ],
+		  "show=formatted returns the same references in the same order" );
+    ok( ! grep( { ! $_->{ref} || defined $_->{tit} } @rf ),
+	"show=formatted gives 'ref' instead of 'tit'" );
+    ok( ! grep( { ! $_->{ref} } @rb ), "show=both gives 'ref'" );
+    same_list_ok( [ field_values('tit', @rb) ], [ field_values('tit', @base) ],
+		  "show=both gives the same titles as without it" );
+    
+    # 'attr' adds the attribution, and 'comments' the comments of the references that
+    # have them.
+    
+    my @ra = $T->fetch_records("/taxa/refs.json?base_name=$SUBTREE_1&show=attr",
+			       "show=attr");
+    my @rc = $T->fetch_records("/taxa/refs.json?base_name=$SUBTREE_1&show=comments",
+			       "show=comments");
+    my @rr = $T->fetch_records("/taxa/refs.json?base_name=$SUBTREE_1&show=relevance",
+			       "show=relevance");
+    
+    ok( ! grep( { ! $_->{atr} } @ra ), "show=attr gives 'atr' for every reference" );
+    is( scalar(@rc), scalar(@base), "show=comments returns the same number of references" );
+    ok( grep( { $_->{rem} } @rc ), "show=comments gives 'rem' for some references" );
+    is( scalar(@rr), scalar(@base), "show=relevance returns the same number of references" );
+    
+    # 'collcounts' gives the number of occurrences and specimens entered from each
+    # reference in the collection given by 'count_id', which must be the same as from
+    # refs/single. Use a collection with specimens.
+    
+    my ($spec) = grep { $_->{cid} }
+	$T->fetch_records("/specs/list.json?base_name=$SUBTREE_1&show=coll&limit=100",
+			  "specimens");
+    my $coll_id = $spec ? $spec->{cid} : 'col:1';
+    
+    my @rn = $T->fetch_records("/taxa/refs.json?base_name=$SUBTREE_1" .
+			       "&show=collcounts&count_id=$coll_id", "show=collcounts");
+    my @counted = grep { $_->{rcco} || $_->{rccs} } @rn;
+    
+    ok( grep( { $_->{rcco} } @counted ), "show=collcounts gives 'rcco' for some references" );
+    ok( grep( { $_->{rccs} } @counted ), "show=collcounts gives 'rccs' for some references" );
+    
+    foreach my $r ( grep { $_ } @counted[0..4] )
+    {
+	my ($id) = $r->{oid} =~ /(\d+)/;
+	my ($s) = $T->fetch_records("/refs/single.json?id=$id&show=collcounts" .
+				    "&count_id=$coll_id", "refs/single");
+	
+	is_deeply( [ $r->{rcco}, $r->{rccs} ], [ $s->{rcco}, $s->{rccs} ],
+		   "collcounts for '$r->{oid}' are the same as from refs/single" );
+    }
+    
+    $T->fetch_nocheck("/taxa/refs.json?base_name=$SUBTREE_1&show=collcounts",
+		      "show=collcounts without count_id");
+    
+    $T->ok_response_code('400', "show=collcounts without count_id gets a 400 response");
+    
+    # 'none' suppresses the records, but the count is still reported.
+    
+    $T->fetch_nocheck("/taxa/refs.json?base_name=$SUBTREE_1&show=none&rowcount", "show=none");
+    
+    $T->ok_no_records("show=none returns no records");
+    is( $T->get_meta('last', 'records_found'), scalar(@base), "show=none reports the count" );
+    
+    # 'authorlist' gives a list of authors for every reference, the same as refs/single
+    # gives, and 'edit' includes it. These run a query for each reference, which needs
+    # the main query to have been read all at once.
+    
+    my @rl = $T->fetch_records("/taxa/refs.json?base_name=$SUBTREE_1&show=authorlist",
+			       "show=authorlist");
+    my @re = $T->fetch_records("/taxa/refs.json?base_name=$SUBTREE_1&show=edit",
+			       "show=edit");
+    
+    same_list_ok( [ field_values('oid', @rl) ], [ field_values('oid', @base) ],
+		  "show=authorlist returns the same references in the same order" );
+    ok( @rl && ! grep( { ref $_->{aut} ne 'ARRAY' || ! @{$_->{aut}} } @rl ),
+	"show=authorlist gives a list of authors for every reference" );
+    
+    foreach my $r ( @rl[0..2] )
+    {
+	my ($id) = $r->{oid} =~ /(\d+)/;
+	my ($s) = $T->fetch_records("/refs/single.json?id=$id&show=authorlist", "refs/single");
+	
+	is_deeply( $r->{aut}, $s->{aut}, "the authors of '$r->{oid}' are those from refs/single" );
+    }
+    
+    same_list_ok( [ field_values('oid', @re) ], [ field_values('oid', @base) ],
+		  "show=edit returns the same references in the same order" );
+    ok( @re && ! grep( { ref $_->{aut} ne 'ARRAY' || ! $_->{dcr} } @re ),
+	"show=edit gives the authors and the dates of every reference" );
+};
+
+
+# Check the parameter 'order'. Each value is checked by the field it sorts on: '.asc' and
+# '.desc' must give the same sequence of values in opposite directions, and the default
+# direction must be the documented one.
+
+subtest 'reference order' => sub {
+    
+    my %FIELD = ( author => 'al1', pubyr => 'pby', reftitle => 'tit', pubtitle => 'pbt',
+		  created => 'dcr', modified => 'dmd' );
+    
+    my %DEFAULT = ( author => 'asc', reftitle => 'asc', pubtitle => 'asc',
+		    created => 'desc', modified => 'desc' );
+    
+    my $prefix = "/taxa/refs.json?base_name=$SUBTREE_1&show=crmod";
+    
+    # Return the nonempty values of a field from a list of records.
+    
+    my $values = sub {
+	my $field = shift;
+	return map { fold($_) } grep { defined $_ && $_ ne '' } field_values($field, @_);
+    };
+    
+    foreach my $order ( sort keys %FIELD )
+    {
+	my $field = $FIELD{$order};
+	
+	my @ra = $T->fetch_records("$prefix&order=$order.asc", "order=$order.asc");
+	my @rd = $T->fetch_records("$prefix&order=$order.desc", "order=$order.desc");
+	
+	my @asc = $values->($field, @ra);
+	my @desc = $values->($field, @rd);
+	
+	cmp_ok( scalar(@asc), '>', 100, "order=$order.asc: found values of '$field'" ) || next;
+	same_list_ok( [ reverse @desc ], \@asc,
+		      "order=$order.desc is the reverse of order=$order.asc" );
+	
+	# Years and dates can also be compared directly.
+	
+	if ( $order =~ /^(pubyr|created|modified)$/ )
+	{
+	    my @bad = grep { $asc[$_] lt $asc[$_-1] } 1..$#asc;
+	    
+	    ok( ! @bad, "order=$order.asc puts '$field' in ascending order" ) ||
+		diag("    for example '$asc[$bad[0]-1]' before '$asc[$bad[0]]'");
+	}
+	
+	if ( my $dir = $DEFAULT{$order} )
+	{
+	    my @r = $T->fetch_records("$prefix&order=$order", "order=$order");
+	    
+	    same_list_ok( [ $values->($field, @r) ], $dir eq 'asc' ? \@asc : \@desc,
+			  "order=$order is order=$order.$dir" );
+	}
+    }
+    
+    # 'pubtype' lists the references of each type together, in the order in which the
+    # types are defined.
+    
+    my @ta = $T->fetch_records("$prefix&order=pubtype.asc", "order=pubtype.asc");
+    my @td = $T->fetch_records("$prefix&order=pubtype.desc", "order=pubtype.desc");
+    
+    my $runs = sub {
+	my @runs;
+	foreach my $type ( map { $_->{pty} // '' } @_ )
+	{
+	    push @runs, $type unless @runs && $runs[-1] eq $type;
+	}
+	return @runs;
+    };
+    
+    my @runs = $runs->(@ta);
+    my %count;
+    my @split = grep { $count{$_}++ } @runs;
+    
+    cmp_ok( scalar(@runs), '>', 5, "order=pubtype.asc: found more than five types" );
+    ok( ! @split, "order=pubtype.asc lists the references of each type together" ) ||
+	diag("    for example '$split[0]'");
+    same_list_ok( [ reverse $runs->(@td) ], \@runs,
+		  "order=pubtype.desc lists the types in the reverse order" );
+    
+    # 'rank' orders the references by the number of records associated with each one,
+    # highest first unless '.asc' is added. For occurrence references, these are the
+    # occurrences that occs/list reports.
+    
+    my @occs = $T->fetch_records("/occs/list.json?base_name=$SUBTREE_1", "occurrences");
+    my %n_occs;
+    $n_occs{$_->{rid}}++ foreach @occs;
+    
+    foreach my $order ( 'rank', 'rank.asc' )
+    {
+	my @r = $T->fetch_records("/taxa/refs.json?base_name=$SUBTREE_1&ref_type=occs" .
+				  "&order=$order", "order=$order");
+	my @n = map { $n_occs{$_->{oid}} // 0 } @r;
+	my @bad = grep { $order eq 'rank' ? $n[$_] > $n[$_-1] : $n[$_] < $n[$_-1] } 1..$#n;
+	
+	cmp_ok( $n[0], $order eq 'rank' ? '>' : '<', $n[-1],
+		"order=$order: the counts are not all the same" ) if @n;
+	ok( ! @bad, "order=$order lists the references by number of occurrences" ) ||
+	    diag("    for example $n[$bad[0]-1] before $n[$bad[0]]");
+	ok( ! $T->has_warning_like(qr{unrecognized order option}), "order=$order is recognized" );
+    }
+    
+    # A bad value gets a 400 response.
+    
+    $T->fetch_nocheck("$prefix&order=foo", "bad order");
+    
+    $T->ok_response_code('400', "bad order gets a 400 response");
+};
+
+
 # Check the parameters that select references by their own attributes.
 
 subtest 'reference filters' => sub {
@@ -393,6 +645,122 @@ subtest 'reference filters' => sub {
     same_set_ok( [ field_values('oid', @r6a, @r6b) ], \@base_ids,
 		 "refs_created_before and refs_created_after together make up the base" );
     is( scalar(@r6a) + scalar(@r6b), scalar(@base), "and they do not overlap" );
+
+    # A leading '!' selects the references that do not match, including those in which
+    # the field is empty, so that a value and its negation divide the references.
+    # [Added by Claude under the guidance of Michael McClennen]
+
+    foreach my $f ( [ 'ref_title', 'fauna' ], [ 'pub_title', 'Journal' ],
+		    [ 'ref_abbr', 'Carnivora' ], [ 'pub_abbr', 'B' ] )
+    {
+	my ($param, $value) = @$f;
+
+	my @yes = $T->fetch_records("/taxa/refs.json?base_name=$SUBTREE_1&$param=$value",
+				    "$param=$value");
+	my @no = $T->fetch_records("/taxa/refs.json?base_name=$SUBTREE_1&$param=!$value",
+				   "$param=!$value");
+
+	cmp_ok( scalar(@yes), '>', 0, "$param=$value found references" );
+	same_set_ok( [ field_values('oid', @yes, @no) ], \@base_ids,
+		     "$param=$value and $param=!$value together make up the base" );
+	is( scalar(@yes) + scalar(@no), scalar(@base), "and they do not overlap" );
+    }
+};
+
+
+# Check the parameters that select references by the publication in which they appear,
+# and by publication type.
+
+subtest 'publication filters' => sub {
+    
+    my @base = $T->fetch_records("/taxa/refs.json?base_name=$SUBTREE_1", "base");
+    
+    return unless @base;
+    
+    my @base_ids = field_values('oid', @base);
+    
+    # pub_title matches the title of the publication regardless of case.
+    
+    my @r1 = $T->fetch_records("/taxa/refs.json?base_name=$SUBTREE_1&pub_title=%journal%",
+			       "pub_title");
+    
+    cmp_ok( scalar(@r1), '>', 0, "pub_title found references" );
+    same_set_ok( [ field_values('oid', @r1) ],
+		 [ map { $_->{oid} } grep { ($_->{pbt} // '') =~ /journal/i } @base ],
+		 "pub_title selects the references whose publication title matches" );
+    
+    # ref_abbr and pub_abbr match an abbreviation in parentheses in the title of the
+    # reference or of the publication. Use the first abbreviation found.
+    
+    foreach my $p ( [ 'ref_abbr', 'tit' ], [ 'pub_abbr', 'pbt' ] )
+    {
+	my ($param, $field) = @$p;
+	my ($abbr) = map { ($_->{$field} // '') =~ /\(([A-Z]{2,})\)/ } @base;
+	
+	ok( $abbr, "found an abbreviation for $param" ) || next;
+	
+	my @r = $T->fetch_records("/taxa/refs.json?base_name=$SUBTREE_1&$param=$abbr",
+				  "$param=$abbr");
+	my @expected = grep { ($_->{$field} // '') =~ /\(.*\Q$abbr\E.*\)/i } @base;
+	
+	same_set_ok( [ field_values('oid', @r) ], [ field_values('oid', @expected) ],
+		     "$param selects the references with '$abbr' in parentheses" );
+    }
+    
+    # is_private divides the references into private collections and the rest.
+    
+    my @r2a = $T->fetch_records("/taxa/refs.json?base_name=$SUBTREE_1&is_private=yes",
+				"is_private=yes", { no_records_ok => 1 });
+    my @r2b = $T->fetch_records("/taxa/refs.json?base_name=$SUBTREE_1&is_private=no",
+				"is_private=no");
+    
+    ok( ! grep( { $_->{pty} ne 'instcoll' } @r2a ),
+	"is_private=yes selects only museum collections" );
+    same_set_ok( [ field_values('oid', @r2a, @r2b) ], \@base_ids,
+		 "is_private=yes and is_private=no together make up the base" );
+    is( scalar(@r2a) + scalar(@r2b), scalar(@base), "and they do not overlap" );
+    
+    # Each value of pub_type selects only the references of that type. Together with the
+    # references that have no type, they make up the base.
+    
+    my @TYPES = ('unpublished', 'journal article', 'serial monograph', 'book', 'book chapter',
+		 'book/book chapter', 'abstract', 'guidebook', 'compendium', 'news article',
+		 'Ph.D. thesis', 'M.S. thesis', 'instcoll');
+    
+    my (@typed, %by_type);
+    
+    foreach my $type ( @TYPES )
+    {
+	(my $value = $type) =~ s/ /%20/g;
+	
+	my @r = $T->fetch_records("/taxa/refs.json?base_name=$SUBTREE_1&pub_type=$value",
+				  "pub_type=$type", { no_records_ok => 1 });
+	my @bad = grep { ($_->{pty} // '') ne $type } @r;
+	
+	ok( ! @bad, "pub_type=$type selects only that type" ) ||
+	    diag("    for example '$bad[0]{oid}' with '" . ($bad[0]{pty} // '') . "'");
+	
+	push @typed, @r;
+	$by_type{$type} = [ field_values('oid', @r) ];
+    }
+    
+    same_set_ok( [ field_values('oid', @typed, grep { ! $_->{pty} } @base) ], \@base_ids,
+		 "the types, with the references that have no type, make up the base" );
+    
+    # A list of types is the union of those types, and a bad value gets a warning and no
+    # records.
+    
+    my @r3 = $T->fetch_records("/taxa/refs.json?base_name=$SUBTREE_1" .
+			       "&pub_type=book,abstract", "pub_type=book,abstract");
+    
+    same_set_ok( [ field_values('oid', @r3) ], [ @{$by_type{book}}, @{$by_type{abstract}} ],
+		 "pub_type=book,abstract is the union of book and abstract" );
+    
+    $T->fetch_nocheck("/taxa/refs.json?base_name=$SUBTREE_1&pub_type=foo", "bad pub_type");
+    
+    $T->ok_response_code('200', "bad pub_type gets a 200 response");
+    $T->ok_warning_like(qr{bad value 'foo' for 'pub_type'}, "bad pub_type gets a warning");
+    $T->ok_no_records("bad pub_type returns no records");
 };
 
 
@@ -449,6 +817,64 @@ subtest 'taxon filters' => sub {
     same_set_ok( [ field_values('tid', @b) ], [ field_values('oid', @t) ],
 		 "byref lists the extinct genera that taxa/list reports" );
     ok( ! grep( { $_->{ext} ne '0' } @b ), "every taxon is extinct" );
+    
+    # For the filters by age, taxa/byref lists the taxa that taxa/list reports, and
+    # interval_id selects the same references as interval.
+    
+    my ($interval) = $T->fetch_records("/intervals/single.json?name=$INTERVAL", "interval");
+    my $interval_id = $interval ? $interval->{oid} : 'int:1';
+    
+    foreach my $filter ( 'max_ma=5', 'min_ma=20', "interval_id=$interval_id" )
+    {
+	my @b = $T->fetch_records("/taxa/byref.json?base_name=$SUBTREE_2&ref_type=all" .
+				  "&$filter", "byref $filter");
+	my @t = $T->fetch_records("/taxa/list.json?base_name=$SUBTREE_2&$filter",
+				  "taxa/list $filter");
+	
+	same_set_ok( [ field_values('tid', @b) ], [ field_values('oid', @t) ],
+		     "byref $filter lists the taxa that taxa/list reports" );
+    }
+    
+    my @ri = $T->fetch_records("/taxa/refs.json?base_name=$SUBTREE_2&ref_type=all" .
+			       "&interval_id=$interval_id", "interval_id");
+    my @rn = $T->fetch_records("/taxa/refs.json?base_name=$SUBTREE_2&ref_type=all" .
+			       "&interval=$INTERVAL", "interval");
+    
+    same_set_ok( [ field_values('oid', @ri) ], [ field_values('oid', @rn) ],
+		 "interval_id selects the same references as interval" );
+    
+    # 'published' selects the taxa named in published or unpublished sources, and 'depth'
+    # the taxa no more than that many levels below the base. For each, taxa/byref lists
+    # the taxa that taxa/list reports, and the authority references are those of these
+    # taxa. With 'depth', taxa/opinions lists opinions about these taxa; its parameter
+    # 'published' also selects opinions from published sources, so it is not checked
+    # here. 'published' uses $SUBTREE_1, which has taxa named in unpublished sources.
+    
+    foreach my $f ( [ $SUBTREE_1, 'published=yes' ], [ $SUBTREE_1, 'published=no' ],
+		    [ $SUBTREE_2, 'depth=1' ], [ $SUBTREE_2, 'depth=2' ] )
+    {
+	my ($base, $filter) = @$f;
+	
+	my @t = $T->fetch_records("/taxa/list.json?base_name=$base&$filter",
+				  "taxa/list $filter");
+	my @b = $T->fetch_records("/taxa/byref.json?base_name=$base&ref_type=all&$filter",
+				  "byref $filter");
+	my @r = $T->fetch_records("/taxa/refs.json?base_name=$base&ref_type=auth&$filter",
+				  "refs $filter");
+	
+	same_set_ok( [ field_values('tid', @b) ], [ field_values('oid', @t) ],
+		     "byref $filter lists the taxa that taxa/list reports" );
+	same_set_ok( [ field_values('oid', @r) ], [ grep { $_ } field_values('rid', @t) ],
+		     "refs $filter gives the authorities of those taxa" );
+	
+	next unless $filter =~ /^depth/;
+	
+	my @o = $T->fetch_records("/taxa/opinions.json?base_name=$base&$filter",
+				  "opinions $filter");
+	
+	subset_ok( [ field_values('tid', @o) ], [ field_values('oid', @t) ],
+		   "opinions $filter are opinions about those taxa" );
+    }
     
     # Bad values get a 400 response.
     
@@ -642,6 +1068,133 @@ subtest 'taxa by reference' => sub {
 };
 
 
+# Check the output blocks of taxa/byref. Each one must add and remove the same fields as
+# it does for taxa/list.
+
+subtest 'taxa by reference output blocks' => sub {
+    
+    my @BLOCKS = qw(full attr app common parent immparent acconly size class classext
+		    subcounts ecospace ttaph etbasis pages locality type disc seq img ref
+		    refattr ent entname crmod);
+    
+    # Return a hash of the fields that have a value in at least one of a list of records.
+    
+    my $fields = sub {
+	my %fields;
+	foreach my $r ( @_ )
+	{
+	    $fields{$_} = 1 foreach grep { defined $r->{$_} && $r->{$_} ne '' } keys %$r;
+	}
+	return \%fields;
+    };
+    
+    # Return the lists of fields added and removed, compared with the base.
+    
+    my $changes = sub {
+	my ($base, $with) = @_;
+	return ( [ sort grep { ! $base->{$_} } keys %$with ],
+		 [ sort grep { ! $with->{$_} } keys %$base ] );
+    };
+    
+    my @base_b = $T->fetch_records("/taxa/byref.json?base_name=$SUBTREE_1", "byref");
+    my @base_t = $T->fetch_records("/taxa/list.json?base_name=$SUBTREE_1", "taxa/list");
+    
+    return unless @base_b && @base_t;
+    
+    my $base_b = $fields->(@base_b);
+    my $base_t = $fields->(@base_t);
+    
+    foreach my $block ( @BLOCKS )
+    {
+	my @b = $T->fetch_records("/taxa/byref.json?base_name=$SUBTREE_1&show=$block",
+				  "byref show=$block");
+	my @t = $T->fetch_records("/taxa/list.json?base_name=$SUBTREE_1&show=$block",
+				  "taxa/list show=$block");
+	
+	my ($added_b, $removed_b) = $changes->($base_b, $fields->(@b));
+	my ($added_t, $removed_t) = $changes->($base_t, $fields->(@t));
+	
+	same_list_ok( $added_b, $added_t, "show=$block adds the same fields as for taxa/list" );
+	same_list_ok( $removed_b, $removed_t,
+		      "show=$block removes the same fields as for taxa/list" );
+    }
+};
+
+
+# Check the parameter 'order' for taxa/byref. Each value is checked against the order
+# that taxa/list gives for the same value, by the field it sorts on: each row must come
+# no earlier than the one before it, in the order in which taxa/list lists the values of
+# that field. The field is taken from the taxon of each row, as reported by taxa/list,
+# except for the attribution and the dates, which are taken from the row itself.
+
+subtest 'taxa by reference order' => sub {
+    
+    my %ORDER = ( hierarchy => ['lsq', 'taxon'], name => ['name', 'taxon'],
+		  'name.desc' => ['name', 'taxon'], firstapp => ['fea', 'taxon'],
+		  'firstapp.asc' => ['fea', 'taxon'], lastapp => ['lla', 'taxon'],
+		  n_occs => ['noc', 'taxon'], size => ['siz', 'taxon'],
+		  extsize => ['exs', 'taxon'], extant => ['ext', 'taxon'],
+		  pubyr => ['year', 'row'], 'pubyr.asc' => ['year', 'row'],
+		  author => ['author', 'row'], created => ['dcr', 'row'],
+		  'created.asc' => ['dcr', 'row'], modified => ['dmd', 'row'] );
+    
+    my $show = 'show=app,size,attr,crmod,seq';
+    
+    my @taxa = $T->fetch_records("/taxa/list.json?base_name=$SUBTREE_1&$show", "taxa");
+    
+    return unless @taxa;
+    
+    my %taxon = map { $_->{oid} => $_ } @taxa;
+    
+    # Return the value of the specified field of a record. The year and the author come
+    # from the attribution.
+    
+    my $key = sub {
+	my ($r, $field) = @_;
+	my $attr = $r->{att} // '';
+	return $attr =~ /(\d{4})/ ? $1 : undef if $field eq 'year';
+	return $attr =~ /^\(?(.*?)[\s,]+\d/ ? fold($1) : undef if $field eq 'author';
+	return fold($r->{nam}) if $field eq 'name';
+	return $r->{$field};
+    };
+    
+    foreach my $order ( sort keys %ORDER )
+    {
+	my ($field, $source) = @{$ORDER{$order}};
+	
+	my @t = $T->fetch_records("/taxa/list.json?base_name=$SUBTREE_1&order=$order&$show",
+				  "taxa/list order=$order");
+	my @b = $T->fetch_records("/taxa/byref.json?base_name=$SUBTREE_1&order=$order" .
+				  "&$show", "byref order=$order");
+	
+	# The position of each value in the order given by taxa/list.
+	
+	my (%rank, $n);
+	
+	foreach my $value ( map { $key->($_, $field) } @t )
+	{
+	    $rank{$value} //= $n++ if defined $value && $value ne '';
+	}
+	
+	my @ranks = grep { defined } map { my $r = $source eq 'taxon' ? $taxon{$_->{tid}} : $_;
+					  my $value = $key->($r || { }, $field);
+					  defined $value ? $rank{$value} : undef } @b;
+	my @bad = grep { $ranks[$_] < $ranks[$_-1] } 1..$#ranks;
+	
+	cmp_ok( scalar(@ranks), '>', 100, "byref order=$order: found values of '$field'" );
+	ok( ! @bad, "byref order=$order lists the rows in the order of taxa/list" ) ||
+	    diag("    " . scalar(@bad) . " rows out of order");
+    }
+    
+    # 'ref' lists the rows by reference identifier.
+    
+    my @r = $T->fetch_records("/taxa/byref.json?base_name=$SUBTREE_1&order=ref", "order=ref");
+    my @ids = map { $_->{rid} =~ /(\d+)/ } @r;
+    
+    ok( ! grep( { $ids[$_] < $ids[$_-1] } 1..$#ids ), "order=ref lists the rows by reference" );
+};
+
+
 # Check the references of occurrences and specimens, which are computed by the same code
 # with filters on the taxa of the occurrences.
 
@@ -675,10 +1228,233 @@ subtest 'occurrence and specimen references' => sub {
     
     $T->ok_response_code('200', "occs/taxabyref pres=form gets a 200 response");
     
+    # With 'depth', occs/taxabyref and occs/opinions list those of their taxa that
+    # taxa/list reports for the same depth, and occs/refs gives a subset of its
+    # references. Without a base taxon, 'depth' gets a 400 response.
+    # [Added by Claude under the guidance of Michael McClennen]
+    
+    my @all_b = $T->fetch_records("/occs/taxabyref.json?base_name=$SUBTREE_2",
+				  "occs/taxabyref");
+    my @all_o = $T->fetch_records("/occs/opinions.json?base_name=$SUBTREE_2",
+				  "occs/opinions");
+    my @all_t = $T->fetch_records("/occs/taxa.json?base_name=$SUBTREE_2", "occs/taxa");
+    
+    foreach my $depth ( 1, 2 )
+    {
+	my %in_depth = map { $_ => 1 }
+	    field_values('oid', $T->fetch_records("/taxa/list.json?base_name=$SUBTREE_2&" .
+						  "depth=$depth", "taxa/list depth=$depth"));
+	
+	my @db = $T->fetch_records("/occs/taxabyref.json?base_name=$SUBTREE_2&depth=$depth",
+				   "occs/taxabyref depth=$depth");
+	my @do = $T->fetch_records("/occs/opinions.json?base_name=$SUBTREE_2&depth=$depth",
+				   "occs/opinions depth=$depth");
+	my @dr = $T->fetch_records("/occs/refs.json?base_name=$SUBTREE_2&ref_type=all&" .
+				   "depth=$depth", "occs/refs depth=$depth");
+	
+	same_set_ok( [ field_values('tid', @db) ],
+		     [ grep { $in_depth{$_} } field_values('tid', @all_b) ],
+		     "occs/taxabyref depth=$depth lists the taxa within that depth" );
+	same_set_ok( [ field_values('tid', @do) ],
+		     [ grep { $in_depth{$_} } field_values('tid', @all_o) ],
+		     "occs/opinions depth=$depth lists the opinions on those taxa" );
+	subset_ok( [ field_values('oid', @dr) ], \@occ_ids,
+		   "occs/refs depth=$depth is a subset of occs/refs" );
+	
+	# occs/taxa computes its taxa separately, but must select them in the same way.
+	# Its nodes for unspecified taxa, such as 'txn:NF1', are left out of the check.
+	# [Added by Claude under the guidance of Michael McClennen]
+	
+	my @dt = $T->fetch_records("/occs/taxa.json?base_name=$SUBTREE_2&depth=$depth",
+				   "occs/taxa depth=$depth");
+	
+	same_set_ok( [ grep { /^txn:\d/ } field_values('oid', @dt) ],
+		     [ grep { /^txn:\d/ && $in_depth{$_} } field_values('oid', @all_t) ],
+		     "occs/taxa depth=$depth lists the taxa within that depth" );
+	
+	# The occurrence and specimen references are computed without Taxonomy.pm when
+	# no other type is selected. With 'depth', they must be the same as when it is
+	# used. $SUBTREE_1 is used, because it has specimens.
+	# [Added by Claude under the guidance of Michael McClennen]
+	
+	foreach my $t ( [ 'occs', 'O' ], [ 'specs', 'S' ] )
+	{
+	    my ($type, $code) = @$t;
+	    
+	    my @direct = $T->fetch_records("/$type/refs.json?base_name=$SUBTREE_1&" .
+					   "ref_type=$type&depth=$depth",
+					   "$type/refs ref_type=$type depth=$depth");
+	    my @with = $T->fetch_records("/$type/refs.json?base_name=$SUBTREE_1&" .
+					 "ref_type=$type,auth&depth=$depth",
+					 "$type/refs ref_type=$type,auth depth=$depth");
+	    
+	    same_set_ok( [ field_values('oid', @direct) ],
+			 [ field_values('oid', grep { $_->{rtp} =~ /$code/ } @with) ],
+			 "$type/refs ref_type=$type depth=$depth gives the same references " .
+			 "as with auth" );
+	}
+    }
+    
+    $T->fetch_nocheck("/occs/taxabyref.json?taxon_name=$SUBTREE_2&depth=1",
+		      "occs/taxabyref depth without base");
+    
+    $T->ok_response_code('400', "depth without a base taxon gets a 400 response");
+    
+    $T->fetch_nocheck("/occs/taxa.json?taxon_name=$SUBTREE_2&depth=1",
+		      "occs/taxa depth without base");
+    
+    $T->ok_response_code('400', "occs/taxa depth without a base taxon gets a 400 response");
+    
+    foreach my $type ( 'occs', 'specs' )
+    {
+	$T->fetch_nocheck("/$type/refs.json?taxon_name=$SUBTREE_1&depth=1",
+			  "$type/refs depth without base");
+	
+	$T->ok_response_code('400', "$type/refs depth without a base taxon gets a 400 " .
+			     "response");
+    }
+    
     my @s = $T->fetch_records("/specs/refs.json?base_name=$SUBTREE_1&pres=regular",
 			      "specs/refs pres=regular");
     
     cmp_ok( scalar(@s), '>', 0, "specs/refs pres=regular found references" );
+    
+    # The reference types other than 'specs', 'occs', and 'colls' are computed by
+    # Taxonomy.pm. With 'ref_type=all', the specimen references must be the same as with
+    # 'ref_type=specs', which does not use it. The authority references must be some of
+    # those of taxa/refs, and 'depth' must select some of them.
+    # [Added by Claude under the guidance of Michael McClennen]
+    
+    my @sp = $T->fetch_records("/specs/refs.json?base_name=$SUBTREE_1&ref_type=specs",
+			       "specs/refs ref_type=specs");
+    my @sa = $T->fetch_records("/specs/refs.json?base_name=$SUBTREE_1&ref_type=all",
+			       "specs/refs ref_type=all");
+    my @su = $T->fetch_records("/specs/refs.json?base_name=$SUBTREE_1&ref_type=auth",
+			       "specs/refs ref_type=auth");
+    my @sd = $T->fetch_records("/specs/refs.json?base_name=$SUBTREE_1&ref_type=auth&" .
+			       "depth=1", "specs/refs ref_type=auth depth=1");
+    my @ta = $T->fetch_records("/taxa/refs.json?base_name=$SUBTREE_1&ref_type=auth",
+			       "taxa/refs ref_type=auth");
+    
+    same_set_ok( [ field_values('oid', grep { $_->{rtp} =~ /S/ } @sa) ],
+		 [ field_values('oid', @sp) ],
+		 "specs/refs ref_type=all gives the specimen references of ref_type=specs" );
+    subset_ok( [ field_values('oid', @su) ], [ field_values('oid', @ta) ],
+	       "specs/refs ref_type=auth gives authorities from taxa/refs" );
+    cmp_ok( scalar(@sd), '>', 0, "specs/refs depth=1 found references" );
+    subset_ok( [ field_values('oid', @sd) ], [ field_values('oid', @su) ],
+	       "specs/refs depth=1 is a subset of specs/refs" );
+    
+    $T->fetch_nocheck("/specs/refs.json?base_name=$SUBTREE_1&ref_type=all&show=counts",
+		      "specs/refs show=counts");
+    
+    $T->ok_response_code('200', "specs/refs show=counts gets a 200 response");
+    
+    # The specimen references are those of the specimens that specs/list returns, which
+    # by default uses only the latest identification of each specimen.
+    # [Added by Claude under the guidance of Michael McClennen]
+
+    my @sl = $T->fetch_records("/specs/list.json?base_name=$SUBTREE_1", "specs/list");
+
+    same_set_ok( [ field_values('oid', @sp) ], [ grep { $_ } field_values('rid', @sl) ],
+		 "specs/refs ref_type=specs gives the references of specs/list" );
+};
+
+
+# Check the parameters 'idtype' and 'idqual', which select the identifications of
+# occurrences whose references are returned. The occurrence references for each value
+# must be the same as those from occs/refs.
+
+subtest 'occurrence identifications' => sub {
+    
+    my $prefix = "/taxa/refs.json?base_name=$SUBTREE_1&ref_type=occs";
+    my (%idtype, %idqual);
+    
+    foreach my $idtype ( qw(latest orig reid all) )
+    {
+	my @r = $T->fetch_records("$prefix&idtype=$idtype", "idtype=$idtype");
+	my @o = $T->fetch_records("/occs/refs.json?base_name=$SUBTREE_1&idtype=$idtype",
+				  "occs/refs idtype=$idtype");
+	
+	$idtype{$idtype} = [ field_values('oid', @r) ];
+	
+	same_set_ok( $idtype{$idtype}, [ field_values('oid', @o) ],
+		     "idtype=$idtype selects the references that occs/refs does" );
+    }
+    
+    my @default = $T->fetch_records($prefix, "default");
+    
+    same_set_ok( [ field_values('oid', @default) ], $idtype{latest},
+		 "the default is idtype=latest" );
+    
+    foreach my $idtype ( qw(latest orig reid) )
+    {
+	subset_ok( $idtype{$idtype}, $idtype{all}, "idtype=$idtype is a subset of idtype=all" );
+    }
+    
+    foreach my $idqual ( qw(any certain genus_certain uncertain new) )
+    {
+	my @r = $T->fetch_records("$prefix&idqual=$idqual", "idqual=$idqual");
+	my @o = $T->fetch_records("/occs/refs.json?base_name=$SUBTREE_1&idqual=$idqual",
+				  "occs/refs idqual=$idqual");
+	
+	$idqual{$idqual} = [ field_values('oid', @r) ];
+	
+	same_set_ok( $idqual{$idqual}, [ field_values('oid', @o) ],
+		     "idqual=$idqual selects the references that occs/refs does" );
+    }
+    
+    same_set_ok( $idqual{any}, $idtype{latest}, "the default is idqual=any" );
+    subset_ok( $idqual{certain}, $idqual{genus_certain},
+	       "idqual=certain is a subset of idqual=genus_certain" );
+    
+    foreach my $idqual ( qw(genus_certain uncertain new) )
+    {
+	subset_ok( $idqual{$idqual}, $idqual{any}, "idqual=$idqual is a subset of idqual=any" );
+    }
+    
+    # For the records computed by Taxonomy.pm from the taxa of the occurrences or
+    # specimens, 'idtype=all' must give exactly the records of 'latest', 'orig', and
+    # 'reid' together.
+    # [Added by Claude under the guidance of Michael McClennen]
+    
+    foreach my $t ( [ 'occs/refs', 'ref_type=auth', 'oid' ],
+		    [ 'specs/refs', 'ref_type=auth', 'oid' ],
+		    [ 'occs/taxabyref', 'ref_type=occs', 'tid' ] )
+    {
+	my ($op, $type, $field) = @$t;
+	my (%by_idtype, @union);
+	
+	foreach my $idtype ( qw(latest orig reid all) )
+	{
+	    my @r = $T->fetch_records("/$op.json?base_name=$SUBTREE_1&$type&idtype=$idtype",
+				      "$op $type idtype=$idtype");
+	    
+	    $by_idtype{$idtype} = [ field_values($field, @r) ];
+	    push @union, @{$by_idtype{$idtype}} unless $idtype eq 'all';
+	}
+	
+	same_set_ok( $by_idtype{all}, \@union,
+		     "$op $type idtype=all gives the records of the other values together" );
+    }
+    
+    # taxa/byref lists the taxa of the same identifications.
+    
+    my @b = $T->fetch_records("/taxa/byref.json?base_name=$SUBTREE_1&ref_type=occs" .
+			      "&idtype=reid", "byref idtype=reid");
+    
+    subset_ok( [ field_values('rid', @b) ], $idtype{reid},
+	       "byref idtype=reid lists the references of idtype=reid" );
+    
+    # Bad values get a 400 response.
+    
+    $T->fetch_nocheck("$prefix&idtype=foo", "bad idtype");
+    
+    $T->ok_response_code('400', "bad idtype gets a 400 response");
+    
+    $T->fetch_nocheck("$prefix&idqual=foo", "bad idqual");
+    
+    $T->ok_response_code('400', "bad idqual gets a 400 response");
 };
 
 
@@ -736,12 +1512,163 @@ subtest 'related taxa' => sub {
     same_set_ok( [ field_values('oid', @var) ], [ field_values('rid', @var_taxa) ],
 		 "the variants' references are their authorities" );
     
+    # The authority references of the children of a taxon are those of each child, and
+    # rel=all_children selects the same references as base_name.
+    
+    my @ch = $T->fetch_records("/taxa/refs.json?name=$SUBTREE_1&rel=children&ref_type=auth",
+			       "children");
+    my @ch_taxa = $T->fetch_records("/taxa/list.json?name=$SUBTREE_1&rel=children",
+				    "taxa/list children");
+    
+    same_set_ok( [ field_values('oid', @ch) ], [ grep { $_ } field_values('rid', @ch_taxa) ],
+		 "the children's references are their authorities" );
+    
+    my @all_ch = $T->fetch_records("/taxa/refs.json?name=$SUBTREE_1&rel=all_children" .
+				   "&ref_type=all", "all_children");
+    my @base = $T->fetch_records("/taxa/refs.json?base_name=$SUBTREE_1&ref_type=all",
+				 "base_name");
+    
+    same_set_ok( [ field_values('oid', @all_ch) ], [ field_values('oid', @base) ],
+		 "rel=all_children selects the same references as base_name" );
+    
+    # For each value of rel, taxa/byref lists the taxa that taxa/list reports.
+    
+    foreach my $rel ( qw(exact current variants senior accepted synonyms children
+			 all_children parent immpar all_parents) )
+    {
+	my $name = $rel eq 'children' ? $SUBTREE_1 : $IMMEDIATE;
+	
+	my @b = $T->fetch_records("/taxa/byref.json?name=$name&rel=$rel&ref_type=all",
+				  "byref rel=$rel");
+	my @t = $T->fetch_records("/taxa/list.json?name=$name&rel=$rel", "taxa/list rel=$rel");
+	
+	same_set_ok( [ field_values('tid', @b) ], [ field_values('oid', @t) ],
+		     "byref rel=$rel lists the taxa that taxa/list reports" );
+    }
+    
+    # rel=common selects the records of the common ancestor of the given taxa, which must
+    # be the one taxa/list reports. Its references are those of that taxon by name.
+    
+    my $pair = "$SUBTREE_1,$SUBTREE_2";
+    
+    my @common = $T->fetch_records("/taxa/list.json?name=$pair&rel=common",
+				   "taxa/list rel=common");
+    my @rc = $T->fetch_records("/taxa/refs.json?name=$pair&rel=common&ref_type=auth",
+			       "rel=common");
+    my @bc = $T->fetch_records("/taxa/byref.json?name=$pair&rel=common&ref_type=all",
+			       "byref rel=common");
+    my @oc = $T->fetch_records("/taxa/opinions.json?name=$pair&rel=common",
+			       "opinions rel=common");
+    
+    is( scalar(@common), 1, "taxa/list rel=common reports one taxon" );
+    same_set_ok( [ field_values('oid', @rc) ], [ grep { $_ } field_values('rid', @common) ],
+		 "rel=common gives the authority of the common ancestor" );
+    same_set_ok( [ field_values('tid', @bc) ], [ field_values('oid', @common) ],
+		 "byref rel=common lists the taxon that taxa/list reports" );
+    same_set_ok( [ field_values('tid', @oc) ], [ field_values('oid', @common) ],
+		 "opinions rel=common are opinions about that taxon" );
+    
+    if ( @common )
+    {
+	my @ra = $T->fetch_records("/taxa/refs.json?name=$pair&rel=common&ref_type=all",
+				   "rel=common all types");
+	my @rn = $T->fetch_records("/taxa/refs.json?name=$common[0]{nam}&ref_type=all",
+				   "the common ancestor by name");
+	
+	same_set_ok( [ field_values('oid', @ra) ], [ field_values('oid', @rn) ],
+		     "rel=common selects the references of '$common[0]{nam}'" );
+    }
+    
     # A bad value gets a 400 response.
     
     $T->fetch_nocheck("/taxa/refs.json?base_name=$SUBTREE_2&rel=foo", "bad rel");
     
     $T->ok_response_code('400', "bad rel gets a 400 response");
     $T->ok_error_like(qr{bad value 'foo' for 'rel'}, "bad rel gets an error");
+};
+
+
+# Check the parameter 'variant', which selects the authority references of either the
+# current variant of each name or all of its variants.
+
+subtest 'name variants' => sub {
+    
+    my $prefix = "/taxa/refs.json?base_name=$SUBTREE_1&ref_type=auth";
+    
+    my @rc = $T->fetch_records("$prefix&variant=current", "variant=current");
+    my @ra = $T->fetch_records("$prefix&variant=all", "variant=all");
+    my @rd = $T->fetch_records($prefix, "default");
+    my @tc = $T->fetch_records("/taxa/list.json?base_name=$SUBTREE_1", "taxa/list");
+    my @ta = $T->fetch_records("/taxa/list.json?base_name=$SUBTREE_1&variant=all",
+			       "taxa/list variant=all");
+    
+    return unless @rc && @ra;
+    
+    same_set_ok( [ field_values('oid', @rd) ], [ field_values('oid', @rc) ],
+		 "the default is variant=current" );
+    same_set_ok( [ field_values('oid', @rc) ], [ grep { $_ } field_values('rid', @tc) ],
+		 "variant=current gives the authorities of the names taxa/list reports" );
+    same_set_ok( [ field_values('oid', @ra) ], [ grep { $_ } field_values('rid', @ta) ],
+		 "variant=all gives the authorities of every variant" );
+    cmp_ok( scalar(@ra), '>', scalar(@rc), "variant=all gives more references" );
+    
+    # A bad value gets a 400 response.
+    
+    $T->fetch_nocheck("$prefix&variant=foo", "bad variant");
+    
+    $T->ok_response_code('400', "bad variant gets a 400 response");
+};
+
+
+# Check the parameters that select the base set of taxa, other than 'name' and
+# 'base_name'.
+
+subtest 'taxon selectors' => sub {
+    
+    my ($taxon) = $T->fetch_records("/taxa/single.json?name=$SUBTREE_1", "taxa/single");
+    
+    return unless $taxon;
+    
+    my @r1 = $T->fetch_records("/taxa/refs.json?name=$SUBTREE_1&ref_type=all", "name");
+    my @r2 = $T->fetch_records("/taxa/refs.json?taxon_name=$SUBTREE_1&ref_type=all",
+			       "taxon_name");
+    my @r3 = $T->fetch_records("/taxa/refs.json?taxon_id=$taxon->{oid}&ref_type=all",
+			       "taxon_id");
+    my @r4 = $T->fetch_records("/taxa/refs.json?id=$taxon->{oid}&ref_type=all", "id");
+    
+    my @name_ids = field_values('oid', @r1);
+    
+    same_set_ok( [ field_values('oid', @r2) ], \@name_ids, "taxon_name is the same as name" );
+    same_set_ok( [ field_values('oid', @r3) ], \@name_ids, "taxon_id selects the same taxon" );
+    same_set_ok( [ field_values('oid', @r4) ], \@name_ids, "id is the same as taxon_id" );
+    
+    my @r5 = $T->fetch_records("/taxa/refs.json?base_name=$SUBTREE_1", "base_name");
+    my @r6 = $T->fetch_records("/taxa/refs.json?base_id=$taxon->{oid}", "base_id");
+    
+    same_set_ok( [ field_values('oid', @r6) ], [ field_values('oid', @r5) ],
+		 "base_id selects the same references as base_name" );
+    
+    # all_taxa and all_records select every taxon. Without a filter on the references
+    # they take too long, so these use ref_pubyr.
+    
+    my $filter = "ref_pubyr=1758&ref_type=auth";
+    
+    my @r7 = $T->fetch_records("/taxa/refs.json?all_taxa&$filter", "all_taxa");
+    my @r8 = $T->fetch_records("/taxa/refs.json?all_records&$filter", "all_records");
+    my @r9 = $T->fetch_records("/taxa/refs.json?all_taxa&variant=all&$filter",
+			       "all_taxa variant=all");
+    
+    ok( @r7 && ! grep( { $_->{pby} ne '1758' } @r7 ), "all_taxa found references from 1758" );
+    same_set_ok( [ field_values('oid', @r8) ], [ field_values('oid', @r9) ],
+		 "all_records is the same as all_taxa with variant=all" );
+    subset_ok( [ field_values('oid', @r7) ], [ field_values('oid', @r8) ],
+	       "all_taxa is a subset of all_records" );
+    
+    my @b = $T->fetch_records("/taxa/byref.json?all_taxa&$filter", "byref all_taxa");
+    
+    cmp_ok( scalar(@b), '>', 100, "byref all_taxa found more than 100 taxa" );
+    subset_ok( [ field_values('rid', @b) ], [ field_values('oid', @r8) ],
+	       "byref all_taxa lists the references of all_records" );
 };
 
 
@@ -843,6 +1770,19 @@ subtest 'date filters' => sub {
     same_set_ok( [ field_values('tid', @bb) ], [ field_values('oid', @tb) ],
 		 "taxa_created_after lists the taxa that taxa/list reports" );
     is( scalar(@ba) + scalar(@bb), scalar(@b), "together they make up the base" );
+    
+    # The same holds for taxa_modified_before and taxa_modified_after.
+    
+    foreach my $param ( 'taxa_modified_before', 'taxa_modified_after' )
+    {
+	my @bm = $T->fetch_records("/taxa/byref.json?base_name=$SUBTREE_1&$param=2015",
+				   "byref $param");
+	my @tm = $T->fetch_records("/taxa/list.json?base_name=$SUBTREE_1&$param=2015",
+				   "taxa/list $param");
+	
+	same_set_ok( [ field_values('tid', @bm) ], [ field_values('oid', @tm) ],
+		     "$param lists the taxa that taxa/list reports" );
+    }
 };
 
 
