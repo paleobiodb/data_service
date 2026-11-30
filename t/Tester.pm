@@ -1627,6 +1627,11 @@ sub extract_records_text {
 	else
 	{
 	    @cells = split(qr{\t}, $line, -1);
+	    
+	    # Decode the UTF-8, as Text::CSV_XS does for the csv format.
+	    # [Added by Claude under the guidance of Michael McClennen]
+	    
+	    utf8::decode($_) foreach @cells;
 	}
 	
 	# If we are just starting out, we need to figure out where the records start.
