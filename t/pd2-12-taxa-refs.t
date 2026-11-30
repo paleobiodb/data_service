@@ -846,9 +846,12 @@ subtest 'taxon filters' => sub {
     # 'published' selects the taxa named in published or unpublished sources, and 'depth'
     # the taxa no more than that many levels below the base. For each, taxa/byref lists
     # the taxa that taxa/list reports, and the authority references are those of these
-    # taxa. With 'depth', taxa/opinions lists opinions about these taxa; its parameter
-    # 'published' also selects opinions from published sources, so it is not checked
-    # here. 'published' uses $SUBTREE_1, which has taxa named in unpublished sources.
+    # taxa. With 'published', only the authority references are listed, because it also
+    # tests the other references; this is checked below. With 'depth', taxa/opinions
+    # lists opinions about these taxa. 'published' uses $SUBTREE_1, which has taxa named
+    # in unpublished sources.
+    # [Changed by Claude under the guidance of Michael McClennen: taxa/byref used
+    # ref_type=all for 'published' too.]
     
     foreach my $f ( [ $SUBTREE_1, 'published=yes' ], [ $SUBTREE_1, 'published=no' ],
 		    [ $SUBTREE_2, 'depth=1' ], [ $SUBTREE_2, 'depth=2' ] )
@@ -857,8 +860,10 @@ subtest 'taxon filters' => sub {
 	
 	my @t = $T->fetch_records("/taxa/list.json?base_name=$base&$filter",
 				  "taxa/list $filter");
-	my @b = $T->fetch_records("/taxa/byref.json?base_name=$base&ref_type=all&$filter",
-				  "byref $filter");
+	my $byref_type = $filter =~ /^published/ ? 'auth' : 'all';
+	
+	my @b = $T->fetch_records("/taxa/byref.json?base_name=$base&ref_type=$byref_type" .
+				  "&$filter", "byref $filter");
 	my @r = $T->fetch_records("/taxa/refs.json?base_name=$base&ref_type=auth&$filter",
 				  "refs $filter");
 	
@@ -874,6 +879,43 @@ subtest 'taxon filters' => sub {
 	
 	subset_ok( [ field_values('tid', @o) ], [ field_values('oid', @t) ],
 		   "opinions $filter are opinions about those taxa" );
+    }
+    
+    # For taxa/byref, taxa/opinions, and occs/opinions, 'published=yes' selects the
+    # published references and opinions about taxa named in published sources, and
+    # 'published=no' selects all of the others, so that the two values divide the
+    # records.
+    # [Added by Claude under the guidance of Michael McClennen]
+    
+    my %taxon_published = map { $_->{oid} => 1 }
+	$T->fetch_records("/taxa/list.json?base_name=$SUBTREE_1&published=yes",
+			  "taxa/list published=yes");
+    my %ref_published = map { $_->{oid} => ($_->{pty} ne 'unpublished') }
+	$T->fetch_records("/taxa/refs.json?base_name=$SUBTREE_1&ref_type=all", "refs");
+    
+    foreach my $op ( 'byref', 'opinions', 'occs/opinions' )
+    {
+	my $prefix = $op eq 'byref'    ? "/taxa/byref.json?base_name=$SUBTREE_1&ref_type=all"
+		   : $op eq 'opinions' ? "/taxa/opinions.json?base_name=$SUBTREE_1"
+				       : "/occs/opinions.json?base_name=$SUBTREE_1";
+	my $key = $op eq 'byref' ? sub { "$_[0]{tid} $_[0]{rid} $_[0]{rtp}" }
+				 : sub { $_[0]{oid} };
+	
+	my @all = $T->fetch_records($prefix, "$op");
+	my @yes = $T->fetch_records("$prefix&published=yes", "$op published=yes");
+	my @no = $T->fetch_records("$prefix&published=no", "$op published=no");
+	
+	same_set_ok( [ map { $key->($_) } @yes, @no ], [ map { $key->($_) } @all ],
+		     "$op published=yes and published=no together make up all records" );
+	is( scalar(@yes) + scalar(@no), scalar(@all), "and they do not overlap" );
+	
+	my @bad_yes = grep { ! $ref_published{$_->{rid}} || ! $taxon_published{$_->{tid}} } @yes;
+	my @bad_no = grep { $ref_published{$_->{rid}} && $taxon_published{$_->{tid}} } @no;
+	
+	ok( ! @bad_yes, "$op published=yes: published, about taxa named in published sources" );
+	ok( ! @bad_no, "$op published=no: unpublished, or about taxa named in unpublished sources" );
+	ok( grep( { ! $taxon_published{$_->{tid}} } @no ) && grep( { $taxon_published{$_->{tid}} } @no ),
+	    "$op published=no includes both kinds" ) if $op =~ /opinions/;
     }
     
     # Bad values get a 400 response.
@@ -1304,6 +1346,31 @@ subtest 'occurrence and specimen references' => sub {
 		      "occs/taxa depth without base");
     
     $T->ok_response_code('400', "occs/taxa depth without a base taxon gets a 400 response");
+    
+    # For occs/taxa, 'published' selects the occurrences based on published or
+    # unpublished sources, so the two values divide the occurrences of the base taxon.
+    # occs/prevalence does not accept it.
+    # [Added by Claude under the guidance of Michael McClennen]
+    
+    my %n_occs;
+    
+    foreach my $value ( 'all', 'yes', 'no' )
+    {
+	my $param = $value eq 'all' ? '' : "&published=$value";
+	my ($base_record) = grep { $_->{nam} eq $SUBTREE_2 }
+	    $T->fetch_records("/occs/taxa.json?base_name=$SUBTREE_2$param",
+			      "occs/taxa published=$value");
+	
+	$n_occs{$value} = $base_record ? $base_record->{noc} : undef;
+    }
+    
+    ok( defined $n_occs{all} && $n_occs{yes} && $n_occs{yes} + $n_occs{no} == $n_occs{all},
+	"occs/taxa published=yes and published=no divide the occurrences" );
+    
+    $T->fetch_nocheck("/occs/prevalence.json?base_name=$SUBTREE_2&published=yes",
+		      "occs/prevalence published");
+    
+    $T->ok_response_code('400', "occs/prevalence published gets a 400 response");
     
     foreach my $type ( 'occs', 'specs' )
     {
