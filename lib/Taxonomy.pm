@@ -3025,7 +3025,23 @@ sub resolve_names {
 	    
 	    push @clauses, "s.common = ''";
 	    
-	    my $sql = $sql_base . join(' and ', @clauses) . "\n" . $sql_order . " " . $sql_limit;
+	    # A species name may match several variants of the same taxon, because a name
+	    # with a subgenus is also listed in taxon_search without it. They are equal in
+	    # every column of the ordering, so the one returned was arbitrary. If the name
+	    # has no wildcards, the variant whose full name is the name given comes first.
+	    # [Added by Claude under the guidance of Michael McClennen: 'Ranella bufo'
+	    # gave 'Ranella (Biplex) bufo'.]
+	    
+	    my $order = $sql_order;
+	    my $full_name = $main . ($subgenus ? " ($subgenus)" : '') . ($species ? " $species" : '');
+	    
+	    unless ( $full_name =~ /[%_]/ )
+	    {
+		my $quoted = $dbh->quote($full_name);
+		$order =~ s/s[.]is_current desc, /s.is_current desc, (s.full_name = $quoted) desc, /;
+	    }
+	    
+	    my $sql = $sql_base . join(' and ', @clauses) . "\n" . $order . " " . $sql_limit;
 	    
 	    $taxonomy->{sql_string} .= $sql;
 	    $taxonomy->{sql_string} .= "\n\n";
