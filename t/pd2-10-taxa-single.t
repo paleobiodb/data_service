@@ -40,6 +40,10 @@ my $JUNIOR = 'Hypsirophus';		# a junior synonym
 my $SENIOR = 'Stegosaurus';		# its senior synonym
 my $COMMON_NAME = 'whale';		# the common name of a taxon, in English
 my $COMMON_TAXON = 'Cetacea';		# that taxon
+my $EXCLUSION = 'Dinosauria^Aves';	# a taxon with a subtree excluded
+my $EXCLUSION_BASE = 'Dinosauria';	# the taxon
+my $HOMONYM_1 = 'Gastro:Ficus';		# two homonyms, selected by a prefix,
+my $HOMONYM_2 = 'Plant:Ficus';		# which have different images
 
 # A genus with a misspelled variant: the accepted name and its identifier, and the
 # variant and its identifier.
@@ -76,7 +80,14 @@ my $T = Tester->new({ prefix => 'data1.2' });
 # people can be looked up. A test file run earlier may have left the test session data
 # enabled.
 
-$T->test_mode('session_data', 'disable') || BAIL_OUT("could not deselect test session data");
+# A server that is not in test mode always uses the real session data, so that the test
+# files can also be run against it. [Changed by Claude under the guidance of Michael
+# McClennen: the files could not be run against a server that is not in test mode.]
+
+my $test_mode = $T->test_mode_nocheck('session_data', 'disable');
+
+BAIL_OUT("could not deselect test session data")
+    unless $test_mode || $T->has_error_like(qr{not in test mode});
 
 
 # Return the first record fetched by the specified URL, or an empty hash if there is none.
@@ -411,6 +422,51 @@ subtest 'thumbnails' => sub {
     $T->fetch_nocheck("/taxa/thumb.png?id=abc", "bad image identifier");
     
     $T->ok_response_code('400', "a bad image identifier gets a 400 response");
+    
+    # The image of a taxon can also be fetched by the parameters 'taxon_id' and 'name'.
+    # Every form of the identifier gives the image that the block 'img' gives, and so do
+    # the name, a junior synonym and its senior synonym, and a name with an exclusion.
+    # Homonyms selected by a prefix have different images.
+    # [Added by Claude under the guidance of Michael McClennen, from pb2-16-taxa-images.t]
+    
+    my ($taxon_no) = $r->{oid} =~ /(\d+)/;
+    
+    foreach my $param ( "taxon_id=$r->{oid}", "taxon_id=$taxon_no", "taxon_id=var:$taxon_no",
+			"name=$GENUS" )
+    {
+	my $i = fetch_one("/taxa/thumb.json?$param", "thumb.json?$param");
+	
+	is( $i->{oid}, $r->{img}, "thumb.json?$param gives the image of the taxon" );
+    }
+    
+    my $png3 = $T->fetch_url("/taxa/thumb.png?name=$GENUS", "thumb.png by name");
+    
+    ok( $png3 && $png3->content eq $content, "thumb.png by name gives the same image" );
+    
+    my %image;
+    
+    foreach my $name ( $SENIOR, $JUNIOR, $EXCLUSION, $EXCLUSION_BASE, $HOMONYM_1, $HOMONYM_2 )
+    {
+	$image{$name} = fetch_one("/taxa/thumb.json?name=$name", "thumb.json name=$name")->{oid};
+    }
+    
+    ok( $image{$SENIOR} && $image{$JUNIOR} eq $image{$SENIOR},
+	"a junior synonym gives the image of its senior synonym" );
+    ok( $image{$EXCLUSION_BASE} && $image{$EXCLUSION} eq $image{$EXCLUSION_BASE},
+	"a name with an exclusion gives the image of the taxon" );
+    ok( $image{$HOMONYM_1} && $image{$HOMONYM_2} && $image{$HOMONYM_1} ne $image{$HOMONYM_2},
+	"homonyms selected by a prefix give different images" );
+    
+    foreach my $c ( [ "name=$GENUS,$SENIOR", '400', "two names" ],
+		    [ "name=not a taxon", '404', "a name not found" ],
+		    [ "name=not*a*taxon", '400', "a name with a bad character" ] )
+    {
+	my ($params, $code, $label) = @$c;
+	
+	$T->fetch_nocheck("/taxa/thumb.png?$params", $label);
+	
+	$T->ok_response_code($code, "$label gets a $code response");
+    }
 };
 
 
@@ -432,6 +488,8 @@ subtest 'accepted names' => sub {
     $T->fetch_nocheck("/taxa/single.json?name=$JUNIOR&show=acconly", "acconly");
     
     $T->ok_response_code('404', "with 'acconly', a junior synonym gets a 404 response");
+    $T->ok_error_like(qr{not an accepted version.*$SENIOR}, "and the error says it is not " .
+		      "accepted, and gives the accepted name");
     
     my $s = fetch_one("/taxa/single.json?name=$SENIOR&show=acconly", "acconly accepted");
     

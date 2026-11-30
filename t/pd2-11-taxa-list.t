@@ -94,7 +94,14 @@ my $T = Tester->new({ prefix => 'data1.2' });
 # people can be looked up. A test file run earlier may have left the test session data
 # enabled.
 
-$T->test_mode('session_data', 'disable') || BAIL_OUT("could not deselect test session data");
+# A server that is not in test mode always uses the real session data, so that the test
+# files can also be run against it. [Changed by Claude under the guidance of Michael
+# McClennen: the files could not be run against a server that is not in test mode.]
+
+my $test_mode = $T->test_mode_nocheck('session_data', 'disable');
+
+BAIL_OUT("could not deselect test session data")
+    unless $test_mode || $T->has_error_like(qr{not in test mode});
 
 
 # Return the values of the specified field from a list of records.
@@ -371,6 +378,21 @@ subtest 'base_name and base_id' => sub {
     # '^' and exclude_id leave out a subtree.
     
     my @f = $T->fetch_records("/taxa/list.json?base_name=$FAMILY_2", "base $FAMILY_2");
+    
+    # The subtree is complete: the parent and the accepted name of every taxon in it are
+    # also in it, except the parent of the base taxon. $FAMILY_2 has invalid names and
+    # junior synonyms.
+    # [Added by Claude under the guidance of Michael McClennen, from
+    # pb2-15-taxa-parentmatch.t]
+    
+    my %in_subtree = map { $_->{oid} => 1 } @f;
+    my @no_parent = grep { $_->{par} && ! $in_subtree{$_->{par}} && $_->{nam} ne $FAMILY_2 } @f;
+    my @no_accepted = grep { $_->{acc} && ! $in_subtree{$_->{acc}} } @f;
+    
+    ok( ! @no_parent, "the parent of every taxon in the subtree is in it" ) ||
+	diag("    for example '$no_parent[0]{nam}'");
+    ok( ! @no_accepted, "the accepted name of every taxon in the subtree is in it" ) ||
+	diag("    for example '$no_accepted[0]{nam}'");
     my @s = $T->fetch_records("/taxa/list.json?base_name=$SUBFAMILY_2", "base $SUBFAMILY_2");
     my @x = $T->fetch_records("/taxa/list.json?base_name=$FAMILY_2^$SUBFAMILY_2", "'^'");
     

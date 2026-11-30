@@ -91,14 +91,6 @@ sub new {
 }
 
 
-sub set_data_method {
-    
-    my ($tester, $http_method) = @_;
-    
-    $tester->{data_method} = $http_method if $http_method;
-}
-
-
 # fetch_url ( path_and_args, message, options )
 # 
 # Try to carry out the operation given by path_and_args on the server
@@ -399,9 +391,11 @@ sub fetch_nocheck {
 # server_request ( http_method, path_and_args, message, options )
 # 
 # This is a wrapper method around fetch_url, to send a request with a
-# different HTTP method. The subroutine 'server_request_nocheck' does the
-# same, but the internal test always passes regardless of whether the response
-# succeeded or not.
+# different HTTP method.
+# 
+# [Removed by Claude under the guidance of Michael McClennen: the subroutines
+# set_data_method, server_request_nocheck, request_records, and generate_value_expr,
+# because nothing used them.]
 
 sub server_request {
     
@@ -414,19 +408,6 @@ sub server_request {
 			    ref $options eq 'HASH' ? %$options : () });
 }
     
-
-sub server_request_nocheck {
-
-    my ($tester, $http_method, $path_and_args, $message, $options) = @_;
-    
-    local $Test::Builder::Level = $Test::Builder::Level + 1;
-    
-    return $tester->fetch_url($path_and_args, $message, 
-			  { no_check => 1, no_diag => 1,
-			    http_method => $http_method,
-			    ref $options eq 'HASH' ? %$options : () });
-}
-
 
 # send_data ( path_and_args, message, body_type, body, options )
 # 
@@ -1363,21 +1344,6 @@ sub fetch_records {
     return unless $response;
     
     return $tester->extract_records($response, "$message: extract records", $options);
-}
-
-
-sub request_records {
-    
-    my ($tester, $http_method, $path_and_args, $message, $options) = @_;
-    
-    local $Test::Builder::Level = $Test::Builder::Level + 1;
-    
-    my $response = $tester->fetch_url($path_and_args, $message, 
-				  { http_method => $http_method,
-				    ref $options eq 'HASH' ? %$options : () });
-    return unless $response;
-    
-    return $tester->extract_records($response, "$message: extract records", $options);    
 }
 
 
@@ -2860,35 +2826,6 @@ sub generate_coverage_expr {
     my $list = join(', ', map { "if($_, '1', '')" } @field_list);
     
     return "concat($list)";
-}
-
-
-sub generate_value_expr {
-
-    shift if ref $_[0] eq 'Tester';
-    
-    my ($field_ref) = @_;
-    
-    my @field_list;
-    
-    if ( ref $field_ref eq 'HASH' )
-    {
-	@field_list = keys %$field_ref;
-    }
-    
-    elsif ( ref $field_ref eq 'ARRAY' )
-    {
-	@field_list = @$field_ref;
-    }
-    
-    else
-    {
-	croak "argument must be either a hash ref whose keys are field names or an array ref of field names\n";
-    }
-    
-    croak "no field names were specified\n" unless @field_list && $field_list[0];
-    
-    return join(', ', @field_list);
 }
 
 

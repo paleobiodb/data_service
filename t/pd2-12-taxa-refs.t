@@ -59,7 +59,14 @@ my $T = Tester->new({ prefix => 'data1.2' });
 # Make sure that the test server is using the real session data, so that names of people
 # can be looked up. A test file run earlier may have left the test session data enabled.
 
-$T->test_mode('session_data', 'disable') || BAIL_OUT("could not deselect test session data");
+# A server that is not in test mode always uses the real session data, so that the test
+# files can also be run against it. [Changed by Claude under the guidance of Michael
+# McClennen: the files could not be run against a server that is not in test mode.]
+
+my $test_mode = $T->test_mode_nocheck('session_data', 'disable');
+
+BAIL_OUT("could not deselect test session data")
+    unless $test_mode || $T->has_error_like(qr{not in test mode});
 
 
 # Return the values of the specified field from a list of records.
