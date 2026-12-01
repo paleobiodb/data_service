@@ -926,8 +926,15 @@ sub _configure_block {
 	    # processed it yet, mark it so that it will be skipped if it
 	    # comes up again.
 	    
+	    # [Changed by Claude under the guidance of Michael McClennen: the block is
+	    # marked in 'block_included', which add_output_block also checks. The check
+	    # was on 'has_block', which was never set, so that a block both included and
+	    # selected (such as colls 'strat' with 'show=full,strat') had its fields
+	    # output twice.]
+	    
 	    my $include_block = $r->{include};
-	    next RECORD if $oc->{has_block}{$include_block};
+	    next RECORD if $oc->{block_included}{$include_block};
+	    $oc->{block_included}{$include_block} = 1;
 	    
 	    # Get the list of block records, or add a warning if no block
 	    # was defined under that name.

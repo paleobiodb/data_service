@@ -101,6 +101,11 @@ sub initialize {
 	{ value => 'prim (P)' },
 	    "This reference is indicated to be the primary source for at least one fossil",
 	    "collection",
+	# [Added by Claude under the guidance of Michael McClennen: the type of a
+	# secondary collection reference, which colls/refs returns.]
+	{ value => 'sec (Q)' },
+	    "This reference is indicated to be a secondary source for at least one fossil",
+	    "collection",
 	{ value => 'ref (R)' },
 	    "This reference has an unknown or unspecified role in the database");
     
@@ -1881,9 +1886,18 @@ sub set_reference_type {
 	push @types, 'spec';
     }
     
+    # [Changed by Claude under the guidance of Michael McClennen: the name of the type 'P'
+    # is 'prim', as documented; it was 'coll'. The type 'Q' (a secondary collection
+    # reference) is added.]
+    
     if ( $ref_type =~ qr{P} || $record->{n_refcolls} )
     {
-	push @types, 'coll';
+	push @types, 'prim';
+    }
+    
+    if ( $ref_type =~ qr{Q} )
+    {
+	push @types, 'sec';
     }
     
     # if ( defined $record->{n_refcolls} && defined $record->{n_refprim} && 

@@ -328,7 +328,10 @@ sub initialize {
 	    "on which it will become so.",
 	{ output => 'release_date', com_name => 'rlds', if_block => 'edit' },
 	    "The release date stored for this collection, interpreted for editing",
-	{ output => 'formation', com_name => 'sfm', not_block => 'strat' },
+	# [Changed by Claude under the guidance of Michael McClennen: 'not_block' names
+	# the block, which is also set when another block includes it. With the key
+	# 'strat', the field was output twice with 'show=full' or 'show=stratext'.]
+	{ output => 'formation', com_name => 'sfm', not_block => '1.2:colls:strat' },
 	    "The formation in which the collection was found",
 	{ output => 'lng', dwc_name => 'decimalLongitude', com_name => 'lng', data_type => 'dec' },
 	    "The longitude at which the collection is located (in degrees)",
@@ -422,9 +425,12 @@ sub initialize {
 	{ set => '*', code => \&fixTimeOutput },
 	{ output => 'country', com_name => 'cou' },
 	    "The country in which the collection is located.",
-	{ output => 'state', com_name => 'stp' },
+	# [Changed by Claude under the guidance of Michael McClennen: 'state' and 'county'
+	# are left out with the block 'loc', which outputs them too. They were output
+	# twice.]
+	{ output => 'state', com_name => 'stp', not_block => '1.2:colls:loc' },
 	    "The state or province in which the collection is located, if specified.",
-	{ output => 'county', com_name => 'cny' },
+	{ output => 'county', com_name => 'cny', not_block => '1.2:colls:loc' },
 	    "The county or region in which the collection is located, if specified.",
 	{ set => 'distance', from => 'distance', code => \&process_distance },
 	{ output => 'distance', com_name => 'dst' },
@@ -440,7 +446,9 @@ sub initialize {
 	    "The year in which the primary bibliographic reference for this collection",
 	    "was published",
 	{ set => '*', code => \&PB2::CommonData::process_entnames },
-	{ output => 'authorizer', com_name => 'ath' },
+	# [Changed by Claude under the guidance of Michael McClennen: left out with the
+	# block 'entname', which outputs it too. It was output twice.]
+	{ output => 'authorizer', com_name => 'ath', not_block => '1.2:common:entname' },
 	    "The name of the person who authorized the entry of this record",
 	{ set => '*', code => \&process_coll_ids });
     
@@ -640,7 +648,10 @@ sub initialize {
     
     $ds->define_block('1.2:colls:prot' =>
 	{ select => ['c.cc', 'c.protected'] },
-	{ output => 'cc', com_name => 'cc2', not_block => 'loc' },
+	# [Changed by Claude under the guidance of Michael McClennen: 'not_block' names
+	# the block, as above. With the key 'loc', the field was output twice with
+	# 'show=full'.]
+	{ output => 'cc', com_name => 'cc2', not_block => '1.2:colls:loc' },
 	    "The country in which the collection is located, encoded as",
 	    "L<ISO-3166-1 alpha-2|https://en.wikipedia.org/wiki/ISO_3166-1_alpha-2>",
 	{ output => 'protected', com_name => 'ptd' },
@@ -1110,6 +1121,18 @@ sub initialize {
 	{ value => 'ref.desc', undocumented => 1 },
 	{ value => 'ref' },
 	    "Results are ordered by reference identifier, lowest to highest unless you add C<.desc>",
+	# [Added by Claude under the guidance of Michael McClennen: 'max_ma' and 'min_ma',
+	# as for occurrences. The collections app sends them, and got a 400 response.]
+	{ value => 'max_ma.asc', undocumented => 1 },
+	{ value => 'max_ma.desc', undocumented => 1 },
+	{ value => 'max_ma' },
+	    "Results are ordered chronologically by early age bound, oldest to youngest unless",
+	    "you add C<.asc>. This is the same as B<C<earlyage>>.",
+	{ value => 'min_ma.asc', undocumented => 1 },
+	{ value => 'min_ma.desc', undocumented => 1 },
+	{ value => 'min_ma' },
+	    "Results are ordered chronologically by late age bound, oldest to youngest unless",
+	    "you add C<.asc>. This is the same as B<C<lateage>>.",
 	{ value => 'earlyage.asc', undocumented => 1 },
 	{ value => 'earlyage.desc', undocumented => 1 },
 	{ value => 'earlyage' },
@@ -1578,10 +1601,15 @@ sub initialize {
 	    "following forms: C<field_name:pattern>, C<field_name!:pattern>,",
 	    "C<field_name~pattern>, or C<field_name!~pattern>,",
 	    "where C<field_name> is the name of a collection metadata field.", 
-	    "If the separator is ':', the pattern may contain the wildcards C<%> and C<_>.",
+	    "If the separator is ':', the pattern may contain the wildcards C<%> and C<_>,",
+	    "and it may match any part of the field.",
+	    # [Changed by Claude under the guidance of Michael McClennen: the pattern
+	    # matches any part of the field, and a negated comparison also selects empty
+	    # fields.]
 	    "If it is '~', then the C<rlike> operator is used and the pattern is interpreted",
 	    "as a regular expression (PCRE). If C<!> is present then the comparison is",
-	    "negated. Only collections which match all of the specified critera are returned."),
+	    "negated, and collections in which the field is empty are also selected. Only",
+	    "collections which match all of the specified criteria are returned."),
 
     $ds->define_ruleset('1.2:colls:all_records' =>
 	{ param => 'all_records', valid => FLAG_VALUE },
@@ -1674,9 +1702,9 @@ sub initialize {
 	{ allow => '1.2:colls:selector' },
    	{ allow => '1.2:main_selector' },
 	{ allow => '1.2:colls:metadata' },
+	# [Changed by Claude under the guidance of Michael McClennen: this operation does
+	# not accept 'all_records', which the text below mentioned.]
 	">>The following parameters can be used to filter the selection.",
-	"If you wish to use one of them and have not specified any of the selection parameters",
-	"listed above, use B<C<all_records>>.",
 	{ allow => '1.2:common:select_colls_crmod' },
 	{ allow => '1.2:common:select_colls_ent' },
 	{ allow => '1.2:common:select_occs_crmod' },
@@ -1756,10 +1784,12 @@ sub initialize {
 	{ optional => 'order', valid => '1.2:colls:order', split => ',' },
 	    "Specifies the order in which the results are returned.  You can specify multiple values",
 	    "separated by commas, and each value may be appended with C<.asc> or C<.desc>.  If this",
-	    "parameter is not given, the returned collections are ordered by reference.  If",
-	    "B<C<all_records>> is specified, the references will be sorted in the order they were",
-	    "entered in the database.  Otherwise, they will be sorted by default by the name of the",
-	    "first and second author.  Accepted values include:",
+	    "parameter is not given, the returned collections are grouped by reference, in the",
+	    "order of the reference identifiers, and the collections from each reference are",
+	    "ordered by identifier.  Accepted values include:",
+	    # [Changed by Claude under the guidance of Michael McClennen: the text
+	    # describes the order that is used. It said that the references were ordered
+	    # by author unless 'all_records' was given.]
     	{ allow => '1.2:special_params' },
 	"^You can also use any of the L<special parameters|node:special> with this request");
     
@@ -1770,10 +1800,12 @@ sub initialize {
 	">>The following parameter lets you select which type of reference you want.",
 	{ optional => 'ref_type', valid => '1.2:colls:refselect', alias => 'select' },
 	    "By default, only primary collection references are returned, so that the",
-	    "output of this operation can be matched with the B<C<colls/byref> operation.",
+	    "output of this operation can be matched with the B<C<colls/byref>> operation.",
 	    "Accepted values include:",
+	# [Changed by Claude under the guidance of Michael McClennen: two typos are fixed
+	# in the text, a missing '>' in the link to colls/byref and "elected".]
         ">>The following parameters can be used to retrieve the references associated with",
-	"collections elected by a variety of criteria.  Except as noted below, you may use",
+	"collections selected by a variety of criteria.  Except as noted below, you may use",
 	"these in any combination. These parameters can all be used to select either occurrences,",
 	"collections, or associated references. The taxonomic parameters select all collections",
 	"that contain at least one matching occurrence.",
@@ -2025,7 +2057,15 @@ sub list_colls {
     push @filters, $request->PB2::OccurrenceData::generateOccFilters($tables, 'o');
     push @filters, $request->generate_ref_filters($tables);
     push @filters, $request->generate_refno_filter('c');
-    push @filters, $request->generate_common_filters( { occs => 'oc', colls => 'cc', bare => 'cc' }, $tables );
+    # [Changed by Claude under the guidance of Michael McClennen: the prefix 'refs' is
+    # included, for colls/byref. A parameter such as 'refs_created_after' got a 500
+    # response. The 'occs_' parameters apply to the occurrence matrix, which has a row for
+    # each identification, as for occs/list. They applied to the occurrence records, so
+    # that a collection whose occurrence was reidentified after 'occs_created_after' was
+    # left out, although occs/list selected the reidentification.]
+    
+    push @filters, $request->generate_common_filters( { occs => 'o', colls => 'cc', refs => 'r',
+							bare => 'cc' }, $tables );
     push @filters, '1=1' if $request->clean_param('all_records');
     
     # Do a final check to make sure that all records are only returned if
@@ -2081,7 +2121,29 @@ sub list_colls {
     
     # Determine the order in which the results should be returned.
     
-    my $order_clause = $request->generate_order_clause($tables, { at => 'c', bt => 'cc' }) || 'NULL';
+    # [Changed by Claude under the guidance of Michael McClennen: if no order is given,
+    # the collections are ordered by identifier, as documented, and for colls/byref by
+    # reference first. Collections that tie on the given order are also ordered by
+    # identifier, so that 'limit' and 'offset' page through the same list. The default was
+    # 'NULL', so that the order depended on the query plan (for example with 'lngmin'),
+    # and colls/byref did not group the collections by reference.]
+    
+    my $order_clause = $request->generate_order_clause($tables, { at => 'c', bt => 'cc' });
+    
+    if ( $order_clause )
+    {
+	$order_clause .= ", c.collection_no" unless $order_clause =~ /c[.]collection_no/;
+    }
+    
+    elsif ( $arg && $arg eq 'byref' )
+    {
+	$order_clause = "c.reference_no, c.collection_no";
+    }
+    
+    else
+    {
+	$order_clause = "c.collection_no";
+    }
     
     # If the operation is 'colls/matchlocal', generate the distance.
 
@@ -2149,8 +2211,14 @@ sub list_colls {
 	$dbh->do("BEGIN");
 	
 	$request->{main_sth} = $dbh->prepare($request->{main_sql});
+	# [Changed by Claude under the guidance of Michael McClennen: not with the block
+	# 'container' (also part of 'full'), which makes a query for each record. With
+	# 'mariadb_use_result', those queries failed ("Commands out of sync"), so that
+	# 'show=container' got a 500 response.]
+	
 	$request->{main_sth}{mariadb_use_result} = 1
-	    unless $request->display_counts || $request->has_block('edit');
+	    unless $request->display_counts || $request->has_block('edit') ||
+	    $request->has_block('1.2:colls:container');
 	$request->{main_sth}->execute();
 	
 	# If we were asked to get the count, then do so
@@ -2204,7 +2272,10 @@ sub summary {
     # push @filters, $request->generateCollFilters($tables);
     push @filters, $request->generate_refno_filter('c');
     push @filters, $request->PB2::OccurrenceData::generateOccFilters($tables, 'o');
-    push @filters, $request->generate_common_filters( { occs => 'oc', colls => 'cc' }, $tables );
+    # [Changed by Claude under the guidance of Michael McClennen: the 'occs_' parameters
+    # apply to the occurrence matrix, as for occs/list and colls/list.]
+    
+    push @filters, $request->generate_common_filters( { occs => 'o', colls => 'cc' }, $tables );
     
     # If the 'strict' parameter was given, make sure we haven't generated any
     # warnings. 
@@ -2401,7 +2472,14 @@ sub refs {
     
     my @filters = $request->generateMainFilters('list', 'c', $inner_tables);
     push @filters, $request->PB2::OccurrenceData::generateOccFilters($inner_tables, 'o');
-    push @filters, $request->generate_common_filters( { colls => 'cc' }, $inner_tables );
+    # [Changed by Claude under the guidance of Michael McClennen: each of the two calls to
+    # generate_common_filters names every prefix that the operation accepts, and ignores
+    # those handled by the other. Every 'colls_', 'occs_', and 'refs_' date and person
+    # parameter got a 500 response ("bad common option prefix"). The 'occs_' parameters
+    # apply to the occurrence matrix, as for colls/list.]
+    
+    push @filters, $request->generate_common_filters( { colls => 'cc', occs => 'o',
+							refs => 'ignore' }, $inner_tables );
     
     # Figure out the filter we need for determining access permissions.  We can ignore the extra
     # fields, since we are not returning records of type 'collection' or 'occurrence'.
@@ -2426,7 +2504,8 @@ sub refs {
     my $outer_tables = $request->tables_hash;
     
     my @ref_filters = $request->generate_ref_filters($outer_tables);
-    push @ref_filters, $request->generate_common_filters( { refs => 'r' }, $outer_tables );
+    push @ref_filters, $request->generate_common_filters( { refs => 'r', colls => 'ignore',
+							    occs => 'ignore' }, $outer_tables );
     push @ref_filters, "1=1" unless @ref_filters;
     
     my $ref_filter_string = join(' and ', @ref_filters);
@@ -2473,10 +2552,14 @@ sub refs {
     
     # Construct the main query.
     
+    # [Changed by Claude under the guidance of Michael McClennen: the type of a secondary
+    # reference is 'Q'. It was 'S', the type of a specimen reference, so that with
+    # vocab=pbdb these references were reported as 'spec'.]
+    
     if ( $refselect eq 'primary' )
     {
 	$request->{main_sql} = <<~END_SQL;
-	SELECT $calc $fields, s.reference_rank, is_primary, if(s.is_primary, 'P', 'S') as ref_type
+	SELECT $calc $fields, s.reference_rank, is_primary, if(s.is_primary, 'P', 'Q') as ref_type
 	FROM (SELECT c.reference_no, count(*) as reference_rank, 1 as is_primary
 	    FROM $TABLE{COLLECTION_MATRIX} as c straight_join $TABLE{COLLECTION_DATA} as cc using (collection_no)
 	        $inner_join_list
@@ -2492,7 +2575,7 @@ sub refs {
     elsif ( $refselect eq 'secondary' )
     {
 	$request->{main_sql} = <<~END_SQL;
-	SELECT $calc $fields, s.reference_rank, is_primary, if(s.is_primary, 'P', 'S') as ref_type
+	SELECT $calc $fields, s.reference_rank, is_primary, if(s.is_primary, 'P', 'Q') as ref_type
 	FROM (SELECT sr.reference_no, count(*) as reference_rank, 0 as is_primary
 	    FROM $TABLE{COLLECTION_MATRIX} as c straight_join $TABLE{COLLECTION_DATA} as cc using (collection_no)
 	        join $TABLE{COLLECTION_REFS} as sr using (collection_no)
@@ -2506,21 +2589,31 @@ sub refs {
 	END_SQL
     }
     
+    # [Changed by Claude under the guidance of Michael McClennen: with 'ref_type=all',
+    # each reference is returned once. A reference that is primary for some of the
+    # selected collections and secondary for others was returned twice, once with each
+    # type. Its type is now 'P,Q', and its rank counts the collections of both kinds.]
+    
     else
     {
 	$request->{main_sql} = <<~END_SQL;
-	SELECT $calc $fields, s.reference_rank, is_primary, if(s.is_primary, 'P', 'S') as ref_type
-	FROM (SELECT c.reference_no, count(*) as reference_rank, 1 as is_primary
+	SELECT $calc $fields, s.reference_rank, is_primary, s.ref_type
+	FROM (SELECT u.reference_no, sum(u.reference_rank) as reference_rank,
+		max(u.is_primary) as is_primary,
+		concat_ws(',', if(max(u.is_primary) = 1, 'P', null),
+			  if(min(u.is_primary) = 0, 'Q', null)) as ref_type
+	    FROM (SELECT c.reference_no, count(*) as reference_rank, 1 as is_primary
 	    FROM $TABLE{COLLECTION_MATRIX} as c straight_join $TABLE{COLLECTION_DATA} as cc using (collection_no)
 	        $inner_join_list
 	    WHERE $filter_string
 	    GROUP BY c.reference_no
-	    UNION SELECT sr.reference_no, count(*) as reference_rank, 0 as is_primary
+	    UNION ALL SELECT sr.reference_no, count(*) as reference_rank, 0 as is_primary
 	    FROM $TABLE{COLLECTION_MATRIX} as c straight_join $TABLE{COLLECTION_DATA} as cc using (collection_no)
 	        join $TABLE{COLLECTION_REFS} as sr using (collection_no)
 	        $inner_join_list
 	    WHERE $filter_string and sr.reference_no <> c.reference_no
-	    GROUP BY sr.reference_no) as s straight_join $TABLE{REFERENCE_DATA} as r on r.reference_no = s.reference_no
+	    GROUP BY sr.reference_no) as u
+	    GROUP BY u.reference_no) as s straight_join $TABLE{REFERENCE_DATA} as r on r.reference_no = s.reference_no
 	$outer_join_list
 	WHERE $ref_filter_string
 	ORDER BY $order
@@ -5239,16 +5332,23 @@ sub generateMainFilters {
 		my $field = $1;
 		my $not = ($2 ? 'not ' : '');
 		
+		# [Changed by Claude under the guidance of Michael McClennen: a negated
+		# filter also selects the collections in which the field is empty. They
+		# were left out, so that 'field:x' and 'field!:x' together did not select
+		# every collection.]
+		
+		my $null = $not ? "cc.$field is null or " : '';
+		
 		if ( $3 eq ':' )
 		{
 		    my $qpattern = $dbh->quote("%$4%");
-		    push @filters, "cc.$field ${not}like $qpattern";
+		    push @filters, "(${null}cc.$field ${not}like $qpattern)";
 		}
 
 		else
 		{
 		    my $qpattern = $dbh->quote($4);
-		    push @filters, "cc.$field ${not}rlike $qpattern";
+		    push @filters, "(${null}cc.$field ${not}rlike $qpattern)";
 		}
 	    }
 	    
@@ -5745,7 +5845,11 @@ sub generate_order_clause {
 	{
 	    if ( defined $dir && $dir eq 'desc' )
 	    {
-		push @exprs, "if($tt.lft > 0, 0, 1) desc, $tt.left desc";
+		# [Changed by Claude under the guidance of Michael McClennen: the column
+		# is 'lft'. It was 'left', so that 'order=hierarchy.desc' got a 500
+		# response.]
+		
+		push @exprs, "if($tt.lft > 0, 0, 1) desc, $tt.lft desc";
 	    }
 
 	    else
@@ -5993,9 +6097,12 @@ sub generateJoinList {
 	if $tables->{oc};
     if ( $tables->{t} || $tables->{tf} || $tables->{v} )
     {
+	# [Changed by Claude under the guidance of Michael McClennen: the table is named
+	# through %TABLE.]
+	
 	$join_list .= ($tables->{t_lft} ?
-		       "JOIN taxon_trees as t use index (lft) using (orig_no)\n" :
-		       "JOIN taxon_trees as t using (orig_no)\n");
+		       "JOIN $TABLE{TAXON_TREES} as t use index (lft) using (orig_no)\n" :
+		       "JOIN $TABLE{TAXON_TREES} as t using (orig_no)\n");
     }
     $join_list .= "JOIN $TABLE{TAXON_TREES} as tv on tv.orig_no = t.accepted_no\n"
 	if $tables->{tv};

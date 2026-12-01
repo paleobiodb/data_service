@@ -491,7 +491,10 @@ sub initialize {
     $ds->define_block('1.2:taxa:genus' =>
 	{ select => 'GENUS' },
 	{ set => '*', code => \&process_subgenus, if_block => 'subgenus' },
-	{ output => 'genus', com_name => 'gnl' },
+	# [Changed by Claude under the guidance of Michael McClennen: left out with the
+	# block 'class', which outputs it too. 'genus' was output twice with
+	# 'show=full,genus'.]
+	{ output => 'genus', com_name => 'gnl', not_block => '1.2:taxa:class' },
 	    "The name of the genus in which this taxon occurs.  If the block C<subgenus>",
 	    "was included, the value of this field will include the subgenus if any.");
     

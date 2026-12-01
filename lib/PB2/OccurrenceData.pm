@@ -490,16 +490,19 @@ sub initialize {
     $ds->define_block('1.2:occs:genus' =>
 	{ select => ['pl.genus', 'pl.genus_no', 'pl.subgenus', 'pl.subgenus_no'],
 	  tables => ['t', 'pl'] },
-	{ output => 'genus', com_name => 'gnl', not_block => 'class,classext' },
+	# [Changed by Claude under the guidance of Michael McClennen: 'not_block' names
+	# the block 'class', which is also set when another block includes it. With the
+	# keys 'class,classext', 'genus' was output twice with 'show=full,genus'.]
+	{ output => 'genus', com_name => 'gnl', not_block => '1.2:occs:class' },
 	    "The name of the genus in which this occurrence is classified.",
 	    "If the block F<subgenus> is specified, this will include the subgenus",
 	    "name if any.",
-	# { output => 'genus_no', com_name => 'gnn', not_block => 'class,classext' },
+	# { output => 'genus_no', com_name => 'gnn', not_block => '1.2:occs:class' },
 	#     "The identifier of the genus in which this occurrence is classified",
-	# { output => 'subgenus_no', com_name => 'sgn', not_block => 'class,classext' },
+	# { output => 'subgenus_no', com_name => 'sgn', not_block => '1.2:occs:class' },
 	#     "The identifier of the genus in which this occurrence is classified,",
 	#     "if any.",
-	{ set => '*', code => \&process_occ_subgenus, not_block => 'class,classext' });
+	{ set => '*', code => \&process_occ_subgenus, not_block => '1.2:occs:class' });
     
     $ds->define_block('1.2:occs:plant' =>
 	{ select => ['o.plant_organ', 'o.plant_organ2'] },
@@ -1015,10 +1018,12 @@ sub initialize {
 	{ optional => 'order', valid => '1.2:occs:order', split => ',' },
 	    "Specifies the order in which the results are returned.  You can specify multiple values",
 	    "separated by commas, and each value may be appended with C<.asc> or C<.desc>.  If this",
-	    "parameter is not given, the returned occurrences are ordered by reference.  If",
-	    "B<C<all_records>> is specified, the references will be sorted in the order they were",
-	    "entered in the database.  Otherwise, they will be sorted by default by the name of the",
-	    "first and second author.  Accepted values include:",
+	    "parameter is not given, the returned occurrences are grouped by reference, in the",
+	    "order of the reference identifiers, and the occurrences from each reference are",
+	    "ordered by identifier.  Accepted values include:",
+	    # [Changed by Claude under the guidance of Michael McClennen: the text
+	    # describes the order that is used. It said that the references were ordered
+	    # by author unless 'all_records' was given.]
 	{ allow => '1.2:special_params' },
 	"^You can also use any of the L<special parameters|node:special> with this request");
 

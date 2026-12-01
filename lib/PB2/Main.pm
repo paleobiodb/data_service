@@ -542,7 +542,9 @@ our ($DROP_TABLE);
     $ds2->define_node({ path => 'colls/matchlocal',
 			place => 3,
 			title => 'Search results for fossil collections',
-			usage => [ "colls/list.txt?base_name=Cetacea&interval=Miocene&show=ref,loc,stratext" ],
+			# [Changed by Claude under the guidance of Michael McClennen: the
+			# example is for this operation. It was the one for colls/list.]
+			usage => [ "colls/matchlocal.txt?base_name=Cetacea&interval=Miocene&show=ref" ],
 			method => 'list_colls',
 			arg => 'match',
 			output => '1.2:colls:match',
@@ -593,8 +595,13 @@ our ($DROP_TABLE);
     $ds2->define_node({ path => 'colls/byref',
 			place => 5,
 			title => 'Collections grouped by bibliographic reference',
-			usage => [ "colls/refs.ris?base_name=Cetacea&interval=Miocene&show=comments&textresult" ],
+			# [Changed by Claude under the guidance of Michael McClennen: the
+			# example is for this operation (it was the one for colls/refs),
+			# and the argument 'byref' makes list_colls group the collections
+			# by reference.]
+			usage => [ "colls/byref.txt?base_name=Cetacea&interval=Miocene&show=ref" ],
 			method => 'list_colls',
+			arg => 'byref',
 			output => '1.2:colls:basic',
 			optional_output => '1.2:colls:basic_map' },
 	"The operation B<C<colls/byref>> returns information about one or more collections,",
