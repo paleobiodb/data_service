@@ -66,8 +66,10 @@ sub initialize {
 	    "All of the information necessary to edit a bibliographic reference.",
 	    "This includes the blocks C<B<authorlist>>, C<B<comments>>, C<B<entname>>,",
 	    "C<B<crmod>>.",
+	# [Changed by Claude under the guidance of Michael McClennen: the block gives no
+	# count of specimens, which the text listed.]
 	{ value => 'counts', maps_to => '1.2:refs:counts' },
-	    "Report the number of taxonomic names, opinions, occurrences, specimens, and",
+	    "Report the number of taxonomic names, opinions, occurrences, and",
 	    "collections derived from this reference that have been entered into the database.",
 	{ value => 'collcounts', maps_to => '1.2:refs:collcounts' },
 	    "If you include this output block, you must also specify the parameter",
@@ -601,10 +603,10 @@ sub initialize {
 	    "the name of the primary author, unless C<all_records> is specified in which",
 	    "case they are returned by default in the order they occur in the database.",
     	{ allow => '1.2:special_params' },
-    	"^You can also use any of the L<special parameters|node:special>",
-	">If the parameter C<order> is not specified, the results are sorted alphabetically by",
-	"the name of the primary author, unless C<all_records> is specified in which case",
-	"the records are returned in the order in which they occur in the database.");
+	# [Changed by Claude under the guidance of Michael McClennen: the paragraph about
+	# the default order is given once, with the parameter 'order'. It was repeated
+	# here.]
+    	"^You can also use any of the L<special parameters|node:special> with this request.");
 }
 
 
@@ -713,6 +715,19 @@ sub list {
     $request->strict_check;
     $request->extid_check;
     
+    # If either of the parameters 'ref_match' or 'pub_match' were specified, the fulltext
+    # indices are used below, and the order 'relevance' is by the relevance score.
+    # [Changed by Claude under the guidance of Michael McClennen: the score is known
+    # before the order is generated. The order 'relevance' was ignored, so that
+    # '.asc' did not reverse it, and in a list of orders it was dropped.]
+    
+    my $refmatch = $request->clean_param("ref_match");
+    my $pubmatch = $request->clean_param("pub_match");
+    
+    $request->{my_relevance} = $refmatch && $pubmatch ? '(r_relevance_1 + r_relevance_2)'
+			     : $refmatch || $pubmatch ? 'r_relevance'
+						      : undef;
+    
     # Select the order in which the results should be returned.  If none was
     # specified, sort by the name of the primary author first and the
     # publication year second.
@@ -740,9 +755,6 @@ sub list {
     # If either of the parameters 'ref_match' or 'pub_match' were specified, use
     # the fulltext indices. The default order is by relevance.
     
-    my $refmatch = $request->clean_param("ref_match");
-    my $pubmatch = $request->clean_param("pub_match");
-    
     if ( $refmatch || $pubmatch )
     {
 	my ($fulltext, $having, $order_byscore);
@@ -762,12 +774,16 @@ sub list {
 	    $order_byscore = "(r_relevance_1 + r_relevance_2) desc";
 	}
 	
+	# [Changed by Claude under the guidance of Michael McClennen: the default order is
+	# by relevance, as documented. With 'pub_match' alone, it was by author.]
+	
 	elsif ( $pubmatch )
 	{
 	    my $quoted = $dbh->quote($pubmatch);
 	    
 	    $fulltext = "match(r.pubtitle) against($quoted) as r_relevance";
 	    $having = "r_relevance > $threshold";
+	    $order_byscore = "r_relevance desc";
 	}
 	
 	else
@@ -799,9 +815,13 @@ sub list {
     
     else
     {
+	# [Changed by Claude under the guidance of Michael McClennen: with 'all_records',
+	# the references are explicitly in the order of their identifiers, as documented.
+	# With 'NULL', the order depended on the query plan.]
+	
 	unless ( $order )
 	{
-	    $order = $all_records ? 'NULL' : $request->default_ref_order;
+	    $order = $all_records ? 'r.reference_no' : $request->default_ref_order;
 	}
 	
 	$request->{main_sql} = "
@@ -955,16 +975,16 @@ sub generate_ref_filters {
 	    $op = 'not rlike';
 	}
 	
-	$reftitle =~ s/\./\\./g;
-	$reftitle =~ s/\?/\\?/g;
-	$reftitle =~ s/\*/.*/g;
+	# [Changed by Claude under the guidance of Michael McClennen: every character that
+	# has a meaning in a regular expression is escaped before the wildcards are
+	# converted. Some were not, so that '+' or '|' changed the match, and a backslash
+	# got a 500 response. The same is done for the other titles below.]
+	
+	$reftitle = escape_regex($reftitle);
+	$reftitle =~ s/\\\*/.*/g;
 	$reftitle =~ s/%/.*/g;
 	$reftitle =~ s/_/./g;
 	$reftitle =~ s/\s+/\\s+/g;
-	$reftitle =~ s/\(/\\(/g;
-	$reftitle =~ s/\)/\\)/g;
-	$reftitle =~ s/\[/\\[/g;
-	$reftitle =~ s/\]/\\]/g;
 	
 	my $quoted = $dbh->quote("$reftitle");
 	
@@ -983,15 +1003,10 @@ sub generate_ref_filters {
 	    $op = 'not rlike';
 	}
 	
-	$pubtitle =~ s/\./\\./g;
-	$pubtitle =~ s/\?/\\?/g;
+	$pubtitle = escape_regex($pubtitle);
 	$pubtitle =~ s/%/.*/g;
 	$pubtitle =~ s/_/./g;
 	$pubtitle =~ s/\s+/\\s+/g;
-	$pubtitle =~ s/\(/\\(/g;
-	$pubtitle =~ s/\)/\\)/g;
-	$pubtitle =~ s/\[/\\[/g;
-	$pubtitle =~ s/\]/\\]/g;
 	
 	my $quoted = $dbh->quote("$pubtitle");
 	
@@ -1010,11 +1025,17 @@ sub generate_ref_filters {
 	    $op = 'not rlike';
 	}
 	
+	$refabbr = escape_regex($refabbr);
 	$refabbr =~ s/%/[a-zA-Z]*/g;
 	$refabbr =~ s/_/[a-zA-Z]/g;
 	$refabbr =~ s/\s*,\s*/|/g;
 	
-	my $quoted = $dbh->quote("[(].*($refabbr).*[)]");
+	# [Changed by Claude under the guidance of Michael McClennen: the abbreviation
+	# must be a whole word within a single pair of parentheses. It could be part of a
+	# word, and the parentheses could be any two in the title, so that 'USA' matched a
+	# title with 'Lampedusa' between two parenthesized phrases.]
+	
+	my $quoted = $dbh->quote("[(][^)]*\\b($refabbr)\\b[^)]*[)]");
 	
 	my $expr = $op eq 'rlike' ? "r.reftitle" : "ifnull(r.reftitle, '')";
 	
@@ -1031,11 +1052,17 @@ sub generate_ref_filters {
 	    $op = 'not rlike';
 	}
 	
+	$pubabbr = escape_regex($pubabbr);
 	$pubabbr =~ s/%/[a-zA-Z]*/g;
 	$pubabbr =~ s/_/[a-zA-Z]/g;
 	$pubabbr =~ s/\s*,\s*/|/g;
 	
-	my $quoted = $dbh->quote("[(].*($pubabbr).*[)]");
+	# [Changed by Claude under the guidance of Michael McClennen: the abbreviation
+	# must be a whole word within a single pair of parentheses. It could be part of a
+	# word, and the parentheses could be any two in the title, so that 'USA' matched a
+	# title with 'Lampedusa' between two parenthesized phrases.]
+	
+	my $quoted = $dbh->quote("[(][^)]*\\b($pubabbr)\\b[^)]*[)]");
 	
 	my $expr = $op eq 'rlike' ? "r.pubtitle" : "ifnull(r.pubtitle, '')";
 	
@@ -1052,6 +1079,7 @@ sub generate_ref_filters {
 	    $op = 'not rlike';
 	}
 	
+	$pubcity = escape_regex($pubcity);
 	$pubcity =~ s/%/.*/g;
 	$pubcity =~ s/_/./g;
 	$pubcity =~ s/\s+/\\s+/g;
@@ -1078,6 +1106,15 @@ sub generate_ref_filters {
 	my $op = 'rlike';
 	
 	my $quoted = $dbh->quote($title_re);
+	
+	# [Added by Claude under the guidance of Michael McClennen: an expression that is
+	# not valid gets a 400 response. It got a 500 response.]
+	
+	eval { local $dbh->{PrintError} = 0; local $dbh->{RaiseError} = 1;
+	       $dbh->selectrow_array("SELECT '' rlike $quoted") };
+	
+	die $request->exception(400, "Bad value for 'title_re': not a valid regular expression")
+	    if $@;
 
 	push @filters, "(r.reftitle $op $quoted or r.pubtitle $op $quoted or r.author1last $op $quoted)";
     }
@@ -1170,6 +1207,22 @@ sub generate_ref_filters {
     }
     
     return @filters;
+}
+
+
+# escape_regex ( string )
+# 
+# Return the string with every character that has a meaning in a regular expression
+# escaped by a backslash, so that it matches itself. The SQL wildcards '%' and '_' are
+# not affected. [Added by Claude under the guidance of Michael McClennen]
+
+sub escape_regex {
+    
+    my ($string) = @_;
+    
+    $string =~ s/([\\.^\$|?*+()\[\]{}])/\\$1/g;
+    
+    return $string;
 }
 
 
@@ -1538,10 +1591,13 @@ sub generate_order_clause {
 	    push @exprs, "r.modified $dir";
 	}
 	
+	# [Changed by Claude under the guidance of Michael McClennen: if fulltext
+	# searching is used, the order is by the relevance score, highest first unless
+	# '.asc' is given. Otherwise, relevance is irrelevant.]
+	
 	elsif ( $term eq 'relevance' )
 	{
-	    # Do nothing; if fulltext searching is being used, the default order
-	    # will be by relevance. Otherwise, relevance is irrelevant.
+	    push @exprs, "$request->{my_relevance} " . ($dir || 'desc') if $request->{my_relevance};
 	}
 	
 	else
@@ -1589,107 +1645,106 @@ sub format_reference {
     
     my $markup = $request->clean_param('markrefs');
     
-    my $authorstring = '';
+    # [Changed by Claude under the guidance of Michael McClennen: the author list is built
+    # as a list of names, which are then joined the same way whatever their source: "A",
+    # "A and B", or "A, B, and C". The names are taken from the field 'r_author' if it is
+    # set (as it is for records fetched from external sources), otherwise from the table
+    # of reference authors if it has rows for this reference, and otherwise from the
+    # author fields of the reference record. The table of authors was not used. With the
+    # fields, 'and' was put before the whole list of other authors, so that with more
+    # than three authors it followed the second; and a period was added after every
+    # single letter, including a last name such as 'K'.]
     
-    # If we have a 'r_author' field, use that to format the author list.
+    my @names;
     
     if ( $row->{r_author} && ref $row->{r_author} eq 'ARRAY' &&
 	 $row->{r_author}->@* )
     {
 	foreach my $author ( $row->{r_author}->@* )
 	{
-	    $authorstring .= ', ' if $authorstring;
-	    
-	    # [Added by Claude under the guidance of Michael McClennen: for the text
-	    # formats, generate_authorlist has already turned the names into strings.]
+	    # For the text formats, generate_authorlist has already turned the names into
+	    # strings.
 	    
 	    if ( ! ref $author )
 	    {
-		$authorstring .= $author;
-	    }
-	    
-	    elsif ( $author->{firstname} && $author->{lastname} )
-	    {
-		$authorstring .= "$author->{firstname} $author->{lastname}";
-	    }
-	    
-	    elsif ( $author->{firstname} )
-	    {
-		$authorstring .= $author->{firstname};
-	    }
-	    
-	    elsif ( $author->{lastname} )
-	    {
-		$authorstring .= $author->{lastname};
+		push @names, $author;
 	    }
 	    
 	    else
 	    {
-		$authorstring =~ s/, $//;
+		my $name = join(' ', grep { defined $_ && $_ ne '' }
+				$author->{firstname}, $author->{lastname});
+		push @names, $name if $name ne '';
 	    }
 	}
     }
     
-    # Otherwise, format the author string using the pbdb fields.  This includes
-    # stripping extra periods from initials and dealing with "et al" where it
-    # occurs.
+    elsif ( my @authors = $request->reference_authors($row->{reference_no}) )
+    {
+	foreach my $a ( @authors )
+	{
+	    my $name = join(' ', grep { $_ ne '' } initials_of($a->{firstname}),
+			    $a->{lastname} // '');
+	    push @names, $name if $name ne '';
+	}
+    }
     
     else
     {
-	my $ai1 = $row->{r_ai1} || '';
-	my $al1 = $row->{r_al1} || '';
-	
-	#$ai1 =~ s/\.//g;
-	#$ai1 =~ s/([A-Za-z])/$1./g;
-	
-	my $auth1 = $ai1;
-	$auth1 .= ' ' if $ai1 ne '' && $al1 ne '';
-	$auth1 .= $al1;
-	
-	my $ai2 = $row->{r_ai2} || '';
-	my $al2 = $row->{r_al2} || '';
-	
-	# $ai2 =~ s/\.//g;
-	# $ai2 =~ s/([A-Za-z])/$1./g;
-	
-	my $auth2 = $ai2;
-	$auth2 .= ' ' if $ai2 ne '' && $al2 ne '';
-	$auth2 .= $al2;
-	
-	my $auth3 = $row->{r_oa} || '';
-	
-	$auth3 =~ s/\.//g;
-	$auth3 =~ s/\b(\w)\b/$1./g;
-	
-	# Then construct the author string
-	
-	$authorstring = $auth1;
-	
-	if ( $auth2 =~ /et al/ )
+	foreach my $n ( 1, 2 )
 	{
-	    $authorstring .= " $auth2";
+	    my $init = $row->{"r_ai$n"} // '';
+	    my $last = $row->{"r_al$n"} // '';
+	    my $name = join(' ', grep { $_ ne '' } $init, $last);
+	    
+	    push @names, $name if $name ne '';
 	}
 	
-	elsif ( $auth2 ne '' && $auth3 ne '' )
-	{
-	    $authorstring .= ", $auth2";
-	    
-	    if ( $auth3 =~ /et al/ )
-	    {
-		$authorstring .= " $auth3";
-	    }
-	    
-	    else
-	    {
-		$authorstring .= ", and $auth3";
-	    }
-	}
+	# The other authors are given as a list separated by commas. In each name, a
+	# period is added after each single letter except the last word, which is the
+	# last name.
 	
-	elsif ( $auth2 )
+	foreach my $other ( split /\s*,\s*/, $row->{r_oa} // '' )
 	{
-	    $authorstring .= " and $auth2";
+	    next if $other eq '';
+	    
+	    # A suffix written after a comma, as in 'J. Smith, Jr.', belongs to the name
+	    # before it.
+	    
+	    if ( $other =~ /^(?:[JS]r[.]?|II|III|IV)$/i && @names )
+	    {
+		$names[-1] .= " $other";
+		next;
+	    }
+	    
+	    if ( $other =~ /^et\.?\s+al\.?$/ )
+	    {
+		push @names, 'et al.';
+		next;
+	    }
+	    
+	    my @words = split /\s+/, $other;
+	    
+	    foreach my $i ( 0..$#words-1 )
+	    {
+		$words[$i] =~ s/^(\w)$/$1./;
+	    }
+	
+	    push @names, join(' ', @words);
 	}
     }
+    
+    # A last name that is "et al." is appended without 'and'.
+    
+    my $etal = @names && $names[-1] =~ /^et\.?\s+al\.?$/ ? pop(@names) : '';
+    
+    my $authorstring = @names == 0 ? ''
+		     : @names == 1 ? $names[0]
+		     : @names == 2 && ! $etal ? "$names[0] and $names[1]"
+		     : $etal ? join(', ', @names)
+		     : join(', ', @names[0..$#names-1]) . ", and $names[-1]";
+    
+    $authorstring .= " $etal" if $etal;
     
     # Now start building the reference with authorstring, publication year,
     # reference title and publication title
@@ -1799,6 +1854,59 @@ sub format_reference {
     
     return $longref if $longref ne '';
     return;
+}
+
+
+# reference_authors ( reference_no )
+# 
+# Return the rows of the table of reference authors for the specified reference, in
+# order, or the empty list if there are none. [Added by Claude under the guidance of
+# Michael McClennen]
+
+sub reference_authors {
+    
+    my ($request, $reference_no) = @_;
+    
+    ($reference_no) = ($reference_no // '') =~ /(\d+)$/;
+    
+    return unless $reference_no;
+    
+    my $dbh = $request->get_connection;
+    
+    # If the main query is streaming its result ('mariadb_use_result'), as for colls/list
+    # and occs/list, no other statement can be run on its connection until every row is
+    # read. So the lookup is done on a second connection, made once for the request.
+    
+    if ( $request->{main_sth} && $request->{main_sth}{mariadb_use_result} )
+    {
+	$dbh = $request->{my_aux_dbh} ||= $dbh->clone;
+    }
+    
+    my $sth = $dbh->prepare_cached("SELECT firstname, lastname FROM $TABLE{REFERENCE_AUTHORS}
+		WHERE reference_no = ? ORDER BY place");
+    
+    my $rows = $dbh->selectall_arrayref($sth, { Slice => { } }, $reference_no);
+    
+    return ref $rows eq 'ARRAY' ? @$rows : ();
+}
+
+
+# initials_of ( first_name )
+# 
+# Return the initials of the specified first name or names, in the same form that
+# ReferenceEdit stores them: the first letter of each word followed by a period. Words
+# are also separated by periods, so that 'J.D.' gives 'J. D.'.
+# [Added by Claude under the guidance of Michael McClennen]
+
+sub initials_of {
+    
+    my ($first) = @_;
+    
+    return '' unless defined $first && $first ne '';
+    
+    # Initials written together, such as 'J.D.', are separated.
+    
+    return join(' ', map { /(\p{L})/ ? "$1." : () } split /[\s.]+/, $first);
 }
 
 

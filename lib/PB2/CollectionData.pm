@@ -1603,7 +1603,13 @@ sub initialize {
 	  alias => ['occurrence_id', 'occurrence_no'] },
 	    "A comma-separated list of occurrence identifiers.  The collections associated with the",
 	    "specified occurrences are selected, provided they satisfy the other parameters given",
-	    "with this request.");
+	    "with this request.",
+	# [Added by Claude under the guidance of Michael McClennen]
+	{ param => 'any_ref_id', valid => VALID_IDENTIFIER('REF'), list => ',', bad_value => '0' },
+	    "A comma-separated list of reference identifiers.  The collections for which any of",
+	    "these is the primary reference or a secondary reference are selected, provided they",
+	    "satisfy the other parameters given with this request.  The parameter B<C<ref_id>>",
+	    "selects only by the primary reference.");
 
     $ds->define_ruleset('1.2:colls:metadata' => 
 	{ param => 'metadata', valid => \&coll_metadata_value, multiple => 1 },
@@ -3653,6 +3659,21 @@ sub generateMainFilters {
 	    $tables->{c} = 1;
 	    $tables->{non_summary} = 1;
 	}
+    }
+    
+    # Check for parameter 'any_ref_id', which selects the collections for which any of the
+    # given references is the primary or a secondary reference. If no valid value was
+    # found, the filter selects nothing. [Added by Claude under the guidance of Michael
+    # McClennen]
+    
+    if ( my @refs = $request->clean_param_list('any_ref_id') )
+    {
+	my $ref_list = join(',', grep { /^\d+$/ && $_ > 0 } @refs) || '-1';
+	
+	push @filters, "(c.reference_no in ($ref_list) or c.collection_no in " .
+	    "(SELECT collection_no FROM $TABLE{COLLECTION_REFS} WHERE reference_no in ($ref_list)))";
+	$tables->{c} = 1;
+	$tables->{non_summary} = 1;
     }
     
     # Check for parameters 'coll_match' and 'coll_re'.
