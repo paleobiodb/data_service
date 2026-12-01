@@ -167,7 +167,7 @@ subtest 'intervals/list' => sub {
     
     my @ids = $T->fetch_records("/intervals/list.json?id=" . join(',', record_ids(@named)), "ids");
     
-    is_deeply( [ sort record_ids(@ids) ], [ sort record_ids(@named) ], "id gives the same" );
+    is_deeply( [ sort { $a cmp $b } record_ids(@ids) ], [ sort { $a cmp $b } record_ids(@named) ], "id gives the same" );
     
     my @unknown = $T->fetch_records("/intervals/list.json?name=$EPOCH,Foobar", "with an unknown name");
     
@@ -276,12 +276,12 @@ subtest 'timescales by age' => sub {
     
     return unless @all;
     
-    is_deeply( [ sort record_ids(@min) ], [ sort record_ids(grep { $_->{lag} >= 100 } @all) ],
+    is_deeply( [ sort { $a cmp $b } record_ids(@min) ], [ sort { $a cmp $b } record_ids(grep { $_->{lag} >= 100 } @all) ],
 	       "min_ma gives the scales whose late boundary is at least that old" );
-    is_deeply( [ sort record_ids(@max) ], [ sort record_ids(grep { $_->{eag} <= 66 } @all) ],
+    is_deeply( [ sort { $a cmp $b } record_ids(@max) ], [ sort { $a cmp $b } record_ids(grep { $_->{eag} <= 66 } @all) ],
 	       "max_ma gives the scales whose early boundary is at most that old" );
-    is_deeply( [ sort record_ids(@both) ],
-	       [ sort record_ids(grep { $_->{lag} >= 0.01 && $_->{eag} <= 70 } @all) ],
+    is_deeply( [ sort { $a cmp $b } record_ids(@both) ],
+	       [ sort { $a cmp $b } record_ids(grep { $_->{lag} >= 0.01 && $_->{eag} <= 70 } @all) ],
 	       "both give the scales within the range" );
 };
 
