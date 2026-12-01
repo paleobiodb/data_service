@@ -656,15 +656,17 @@ sub initialize {
 	@PB2::TaxonData::BASIC_2,
 	@PB2::TaxonData::BASIC_3);
     
+    # [Changed by Claude under the guidance of Michael McClennen: the occurrences of taxa
+    # that are not placed in the hierarchy are no longer skipped.]
+    
     $ds->define_block('1.2:occs:taxa_summary' =>
 	{ output => 'total_count', pbdb_name => 'n_occs', com_name => 'noc', data_type => 'pos' },
 	    "The number of occurrences that were scanned in the process of",
 	    "computing this taxonomic tree.",
 	{ output => 'missing_taxon', com_name => 'mtx', data_type => 'pos' },
-	    "The number of occurrences skipped because the taxonomic hierarchy",
-	    "in this database is incomplete.  For example, some genera have not",
-	    "been placed in their proper family, so occurrences in these genera",
-	    "will be skipped if you are counting families.");
+	    "The number of occurrences whose taxa are not placed in the taxonomic",
+	    "hierarchy of this database.  These taxa are listed after the rest of the",
+	    "tree, each with its subtaxa.");
     
     $ds->define_block('1.2:occs:prevalence' =>
 	{ output => 'orig_no', com_name => 'oid', pbdb_name => 'taxon_no' },
@@ -2202,7 +2204,14 @@ sub quickdiv {
     # If we need to use any tables other than the summary bins, use the full
     # diversity output instead.
     
-    if ( $tables->{c} || $tables->{cc} || $tables->{o} || $tables->{non_summary} )
+    # [Changed by Claude under the guidance of Michael McClennen: a time rule other than
+    # 'major' is also handled by occs/diversity. The diversity tables are built with the
+    # rule 'major', so any other rule was ignored.]
+    
+    my $timerule = $request->clean_param('timerule');
+    
+    if ( $tables->{c} || $tables->{cc} || $tables->{o} || $tables->{non_summary} ||
+	 ($timerule && $timerule ne 'major') )
     {
 	return $request->diversity();
     }
@@ -2333,11 +2342,16 @@ sub quickdiv {
     if ( $count_what eq 'genera' || $count_what eq 'genera_plus' || $count_what eq 'genus' ||
 	 $count_what eq 'genus_plus' )
     {
-	$sql = "SELECT d.interval_no, count(distinct d.genus_no) as sampled_in_bin,
+	# [Changed by Claude under the guidance of Michael McClennen: 'n_occs' counts all
+	# of the occurrences, as documented and as for occs/diversity, while only the taxa
+	# of the counted rank are counted. The occurrences not identified to that rank
+	# were left out of 'n_occs'. The same applies to families and orders below.]
+	
+	$sql = "SELECT d.interval_no, count(distinct nullif(d.genus_no, 0)) as sampled_in_bin,
 		    sum(d.n_occs) as n_occs, i.interval_name, i.early_age, i.late_age
 		FROM $main_table as d JOIN $TABLE{SCALE_MAP} as sm using (interval_no)
 			$other_joins
-		WHERE $filter_expr and d.genus_no <> 0
+		WHERE $filter_expr
 		GROUP BY interval_no ORDER BY sm.sequence";
 	
 	$request->add_warning("The option 'genera_plus' is not supported with '/occs/quickdiv'.  If you want to promote subgenera to genera, use the operation '/occs/diversity' instead.") if $count_what eq 'genera_plus';
@@ -2345,23 +2359,23 @@ sub quickdiv {
     
     elsif ( $count_what eq 'families' || $count_what eq 'family' )
     {
-	$sql = "SELECT d.interval_no, count(distinct ph.family_no) as sampled_in_bin, 
+	$sql = "SELECT d.interval_no, count(distinct nullif(ph.family_no, 0)) as sampled_in_bin, 
 		    sum(d.n_occs) as n_occs, i.interval_name, i.early_age, i.late_age
 		FROM $main_table as d JOIN $TABLE{SCALE_MAP} as sm using (interval_no)
 			JOIN $INTS_TABLE as ph using (ints_no)
 			$other_joins
-		WHERE $filter_expr and ph.family_no <> 0
+		WHERE $filter_expr
 		GROUP BY interval_no ORDER BY sm.sequence";
     }
     
     elsif ( $count_what eq 'orders' || $count_what eq 'order' )
     {
-	$sql = "SELECT d.interval_no, count(distinct ph.order_no) as sampled_in_bin, 
+	$sql = "SELECT d.interval_no, count(distinct nullif(ph.order_no, 0)) as sampled_in_bin, 
 		    sum(d.n_occs) as n_occs, i.interval_name, i.early_age, i.late_age
 		FROM $main_table as d JOIN $TABLE{SCALE_MAP} as sm using (interval_no)
 			JOIN $INTS_TABLE as ph using (ints_no)
 			$other_joins
-		WHERE $filter_expr and ph.order_no <> 0
+		WHERE $filter_expr
 		GROUP BY interval_no ORDER BY sm.sequence";
     }
     
@@ -2393,6 +2407,11 @@ sub quickdiv {
 	$end = $i if $result->[$i]{n_occs};
 	$result->[$i]{n_occs} //= 0;
 	$result->[$i]{sampled_in_bin} //= 0;
+	
+	# [Added by Claude under the guidance of Michael McClennen: the ages are made
+	# numbers, so that they are output without trailing zeros, as for occs/diversity.]
+	
+	$result->[$i]{$_} += 0 foreach grep { defined $result->[$i]{$_} } qw(early_age late_age);
     }
     
     if ( defined $start )
@@ -2450,7 +2469,10 @@ sub list_occs_taxa {
     
     # Determine the necessary set of query fields.
     
-    my @fields = ('o.occurrence_no', 't.orig_no', 
+    # [Changed by Claude under the guidance of Michael McClennen: the accepted taxon's
+    # number is included, for the taxa that are not placed in the hierarchy.]
+    
+    my @fields = ('o.occurrence_no', 't.orig_no', 'tv.orig_no as accepted_no',
 		  'tv.rank', 'tv.name as ident_name', 
 		  'tv.ints_no', 'ph.phylum', 'ph.phylum_no', 
 		  'ph.class', 'ph.class_no', 'ph.order', 'ph.order_no');

@@ -576,7 +576,7 @@ sub generate_taxon_table_ints {
     
     # Initialize the variables necessary for enumerating the taxonomy.
     
-    my (%base_taxa);
+    my (%base_taxa, %unclassified);
     my $total_count = 0;
     my $missing_count = 0;
     
@@ -597,13 +597,50 @@ sub generate_taxon_table_ints {
 	
 	my $rank = $r->{rank};
 	
-	# Occurrences with ints_no = 0 cannot be properly displayed, since we
-	# have no idea where in the taxonomic hierarchy they are supposed to
-	# be.  So count them and otherwise ignore them.
+	# Occurrences with ints_no = 0 are of taxa that are not placed in the taxonomic
+	# hierarchy, so we have no idea where in the tree they are supposed to be.
+	# [Changed by Claude under the guidance of Michael McClennen: they are counted at
+	# their own taxa, which are listed after the tree. A genus has its species below
+	# it, as in the tree. They were skipped.]
 	
 	unless ( $r->{ints_no} )
 	{
 	    $missing_count++;
+	    
+	    my $taxon_no = $r->{accepted_no} || $r->{orig_no};
+	    
+	    if ( $rank <= 5 && ($r->{genus_no} || $rank == 5) )
+	    {
+		my $genus_no = $r->{genus_no} || $taxon_no;
+		my $genus_node = $taxon_node{$genus_no} //= { taxon_rank => 5, n_occs => 0,
+							      taxon_name => $r->{genus} };
+		$unclassified{$genus_no} = 1;
+		
+		if ( $count_rank <= 3 && $rank <= 3 )
+		{
+		    my $species_no = $r->{species_no} || $taxon_no;
+		    my $species_node = $taxon_node{$species_no} //= { taxon_rank => 3, n_occs => 0,
+								      taxon_name => $r->{species} };
+		    $genus_node->{chld}{$species_no} = 1;
+		    $species_node->{n_occs}++;
+		}
+		
+		else
+		{
+		    $genus_node->{n_occs}++;
+		}
+	    }
+	    
+	    else
+	    {
+		my $node_no = $rank < 3 && $r->{species_no} ? $r->{species_no} : $taxon_no;
+		my $node_rank = $rank < 3 ? 3 : $rank;
+		my $node = $taxon_node{$node_no} //= { taxon_rank => $node_rank, n_occs => 0,
+						       taxon_name => $r->{ident_name} };
+		$unclassified{$node_no} = 1;
+		$node->{n_occs}++;
+	    }
+	    
 	    next OCCURRENCE;
 	}
 	
@@ -748,7 +785,7 @@ sub generate_taxon_table_ints {
     
     my $check_count = 0;
     
-    foreach my $base_no ( keys %base_taxa )
+    foreach my $base_no ( keys %base_taxa, keys %unclassified )
     {
 	$request->count_taxa($base_no);
 	$check_count += $taxon_node{$base_no}{n_occs};
@@ -756,7 +793,7 @@ sub generate_taxon_table_ints {
     
     unless ( $total_count == $check_count )
     {
-	my $deficit = $total_count - $check_count - $missing_count;
+	my $deficit = $total_count - $check_count;
 	$request->add_warning("Something went wrong.  $deficit occurrences were missed.")
 	    if $deficit;
     }
@@ -777,6 +814,15 @@ sub generate_taxon_table_ints {
     foreach my $base_no ( @sorted_taxa )
     {
 	$request->add_result_records($options, $base_no, 0);
+    }
+    
+    # Then the taxa that are not placed in the hierarchy, in order of name.
+    # [Added by Claude under the guidance of Michael McClennen]
+    
+    foreach my $taxon_no ( sort { ($taxon_node{$a}{taxon_name} || '~') cmp
+				  ($taxon_node{$b}{taxon_name} || '~') } keys %unclassified )
+    {
+	$request->add_result_records($options, $taxon_no, 0);
     }
 
     # If we didn't set the 'container_no' field for any taxon, then delete that output field.
@@ -920,7 +966,12 @@ sub generate_taxon_table_full {
 		    {
 			$subgenus_node = $taxon_node{$subgenus_no} = { taxon_rank => 4, n_occs => 0,
 								       taxon_name => $subgenus_name };
-			$added_taxa{$genus_no} = 1 if $reso_rank <= 4;
+			
+			# [Changed by Claude under the guidance of Michael McClennen: the
+			# subgenus is added. It was the genus, so the information about
+			# the subgenus was not fetched.]
+			
+			$added_taxa{$subgenus_no} = 1 if $reso_rank <= 4;
 		    }
 		    
 		    $genus_node->{chld}{$subgenus_no} = 1;
@@ -969,14 +1020,32 @@ sub generate_taxon_table_full {
 		    
 		    $request->track_time($species_node, $r) if $track_time;
 		}
-		
-		$subgenus_node->{n_occs}++ if $subgenus_node;
-		$genus_node->{n_occs}++ if $genus_node;
 	    }
+	    
+	    # [Changed by Claude under the guidance of Michael McClennen: each occurrence
+	    # is counted only at the most specific of these nodes, since count_taxa adds
+	    # the count of each node to those above it. An occurrence of a species was
+	    # also counted directly at its genus and subgenus, so that the number of
+	    # occurrences of each genus (and of every taxon above it) included those of
+	    # its species twice. An occurrence identified to a subgenus was counted at the
+	    # genus.]
 	    
 	    else
 	    {
-		$genus_node->{n_occs}++ if $genus_node;
+		if ( $subgenus_node )
+		{
+		    $subgenus_node->{n_occs}++;
+		}
+		
+		elsif ( $genus_node )
+		{
+		    $genus_node->{n_occs}++;
+		}
+		
+		else
+		{
+		    $higher_node->{n_occs}++;
+		}
 	    }
 	}
 	
@@ -1517,10 +1586,15 @@ sub generate_occs_taxa_options {
 	}
     }
     
-    if ( my $status = $request->clean_param('taxon_status') )
-    {
-	$options->{status} = $status;
-    }
+    # [Removed by Claude under the guidance of Michael McClennen: 'taxon_status' is not
+    # applied again to the taxa of the tree. It selects the occurrences, as for occs/list,
+    # and the tree is of their accepted taxa. The taxon nodes have no status, so the
+    # values 'junior' and 'invalid' left out every taxon.]
+    
+    # if ( my $status = $request->clean_param('taxon_status') )
+    # {
+    # 	$options->{status} = $status;
+    # }
     
     return $options;
 }
@@ -1584,9 +1658,13 @@ sub add_result_records {
     # part of the taxonomic hierarchy.  So generate a "NONE_SPECIFIED" name
     # appropriate to the taxon rank.
     
+    # [Changed by Claude under the guidance of Michael McClennen: the rank is translated
+    # into the code ('NF' etc.) by which %UNS_NAME is keyed. It was looked up by rank, so
+    # these taxa had no name.]
+    
     unless ( $node->{orig_no} )
     {
-	$node->{taxon_name} = $UNS_NAME{$rank || 0};
+	$node->{taxon_name} = $UNS_NAME{$uns_prefix{$rank || 0} // 'NT'};
 	#unless $node->{taxon_name} && $node->{taxon_name} ne '~';
 	$node->{orig_no} = $taxon_no;
     }

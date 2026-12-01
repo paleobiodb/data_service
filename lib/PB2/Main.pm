@@ -399,7 +399,10 @@ our ($DROP_TABLE);
 	"It also includes the number of species, genera, families and orders within each",
 	"taxon that appear within the selected set of occurrences.  The parent taxon",
 	"identifier is also reported for each taxon, so that you are able to organize",
-	"the result records into their proper hierarchy.");
+	"the result records into their proper hierarchy.",
+	# [Added by Claude under the guidance of Michael McClennen]
+	"If no base taxon is given, the occurrences of taxa that are not placed in the",
+	"taxonomic hierarchy are listed after the rest of the tree, in order of name.");
     
     $ds2->define_node({ path => 'occs/prevalence',
 			place => 8,
