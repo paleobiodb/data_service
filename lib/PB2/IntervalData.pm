@@ -109,9 +109,13 @@ sub initialize {
 	    "to the 'major' timerule");
     
     $ds->define_output_map('1.2:intervals:output_map' =>
+	# [Changed by Claude under the guidance of Michael McClennen: the text describes
+	# the counts given for intervals.]
 	{ value => 'colls', maps_to => '1.2:intervals:colls' },
 	    "Show the number of collections whose definition refers to each",
-	    "returned interval or timescale. This can be an expensive operation",
+	    "returned interval or timescale, and for intervals also the numbers of",
+	    "collections and occurrences within the interval's time range according",
+	    "to the 'major' timerule. This can be an expensive operation",
 	    "if the number of intervals is large.");
     
     $ds->define_ruleset('1.2:intervals:show' =>
@@ -208,6 +212,8 @@ sub initialize {
 	    "the specified range",
 	    "=item overlap", "Report intervals whose range overlaps the specified range",
 	    "=back",
+	    # [Added by Claude under the guidance of Michael McClennen]
+	    "The default is C<contain>.",
 	{ optional => 'order', valid => ENUM_VALUE('age', 'age.asc', 'age.desc', 
 						   'name', 'name.asc', 'name.desc') },
 	    "Return the intervals in the specified order.  Accepted values are ",
@@ -407,6 +413,15 @@ sub list {
     my $timerule = $request->clean_param('timerule') || 'contain';
     
     my %has_type = map { $_ => 1 } $request->clean_param_list('type');
+    
+    # [Added by Claude under the guidance of Michael McClennen: if 'type' was given but
+    # none of its values is valid, nothing is selected, as for the other list parameters.
+    # All of the intervals were returned, as if 'type' had not been given.]
+    
+    if ( $request->param_given('type') && ! %has_type )
+    {
+	return $request->list_result();
+    }
     
     my @int_select = $request->clean_param_list('id');
     push @int_select, $request->clean_param_list('name');
@@ -674,10 +689,22 @@ sub list_timescales {
     
     my @types = $request->clean_param_list('type');
     
+    # [Added by Claude under the guidance of Michael McClennen: as for intervals/list.]
+    
+    if ( $request->param_given('type') && ! @types )
+    {
+	return $request->list_result();
+    }
+    
+    # [Changed by Claude under the guidance of Michael McClennen: as documented, 'max_ma'
+    # selects the scales whose early boundary is at most this old, and 'min_ma' those
+    # whose late boundary is at least this old, so that together they select the scales
+    # lying within the range. Every scale that overlapped the range was selected.]
+    
     foreach my $scale ( @to_filter )
     {
-	next if $has_max && $scale->{late_age} >= $max_ma;
-	next if $has_min && $scale->{early_age} <= $min_ma;
+	next if $has_max && $scale->{early_age} > $max_ma;
+	next if $has_min && $scale->{late_age} < $min_ma;
 	next if @types && ! ts_has_type($scale->{scale_no}, @types);
 	
 	push @result, $scale;
@@ -859,6 +886,43 @@ sub diagram_timescales {
 	}
     }
     
+    # [Added by Claude under the guidance of Michael McClennen: the parameter 'range' was
+    # documented but ignored. It highlights every interval of the displayed scales that
+    # lies within the range from the beginning of one interval to the end of the other.
+    # A single interval, including one whose name contains a dash, may also be given.]
+    
+    if ( my $range = $request->clean_param('range') )
+    {
+	my @ends = int_defined($range) ? ($range) : split qr{\s*-+\s*}, $range;
+	
+	die $request->exception(400, "Bad value for 'range': must be two intervals " .
+				"separated by a dash")
+	    unless @ends == 1 || @ends == 2;
+	
+	my ($b_limit, $t_limit);
+	
+	foreach my $end ( @ends )
+	{
+	    $end = $2 if $end =~ $IDRE{INT};
+	    
+	    die $request->exception(400, "unknown interval '$end'") unless int_defined($end);
+	    
+	    my ($b, $t) = int_bounds($end);
+	    
+	    $b_limit = $b if ! defined $b_limit || $b > $b_limit;
+	    $t_limit = $t if ! defined $t_limit || $t < $t_limit;
+	}
+	
+	foreach my $s ( @scale_list )
+	{
+	    foreach my $int ( ts_intervals($s) )
+	    {
+		$options->{highlight}{$int->{interval_no}} = 1
+		    if $int->{b_age} <= $b_limit && $int->{t_age} >= $t_limit;
+	    }
+	}
+    }
+    
     # Generate the diagram.
     
     my $d = IntervalBase->generate_ts_diagram($options, \%sdata, \%ssequence, @scale_list);
@@ -946,25 +1010,38 @@ sub process_interval_params {
 	}
     }
     
+    # [Changed by Claude under the guidance of Michael McClennen: the value is split on
+    # commas, and each item is taken first as an identifier, then as a whole name, and
+    # only if neither is found as a range of two intervals separated by a dash. It was
+    # split on dashes too, so that a name containing a dash, such as 'Nemakit-Daldynian'
+    # or 'NP19-20', could not be given. An identifier such as 'int:35' was not recognized,
+    # because the prefix was taken instead of the number.]
+    
     elsif ( my $interval_name_value = $request->clean_param('interval') )
     {
-	foreach my $name ( split qr{\s*[,-]+\s*}, $interval_name_value )
+	foreach my $item ( split qr{\s*,\s*}, $interval_name_value )
 	{
-	    next unless defined $name && $name =~ qr{\S};
+	    next unless defined $item && $item =~ qr{\S};
 	    
-	    if ( $name =~ $IDRE{INT} )
-	    {
-		$name = $1;
-	    }
+	    $item =~ s/^\s+|\s+$//g;
 	    
-	    if ( int_defined($name) )
-	    {
-		push @ids, int_defined($name);
-	    }
+	    my @names = $item =~ $IDRE{INT} ? $2
+		      : int_defined($item)  ? $item
+					    : split qr{\s*-+\s*}, $item;
 	    
-	    elsif ( defined $name )
+	    foreach my $name ( @names )
 	    {
-		push @warnings, "Unknown interval '$name'";
+		next unless defined $name && $name =~ qr{\S};
+		
+		if ( int_defined($name) )
+		{
+		    push @ids, int_defined($name);
+		}
+		
+		else
+		{
+		    push @warnings, "Unknown interval '$name'";
+		}
 	    }
 	}
 	
