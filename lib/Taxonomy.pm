@@ -10,8 +10,13 @@
 
 package Taxonomy;
 
-use TaxonDefs qw(%TAXON_TABLE %TAXON_RANK %RANK_STRING);
-use TableDefs qw($INTERVAL_MAP $OCC_MATRIX $SPEC_MATRIX $COLL_MATRIX $REF_SUMMARY);
+# [Changed by Claude under the guidance of Michael McClennen: every query names its tables
+# through %TABLE, rather than directly or through constants such as $OCC_MATRIX, which in
+# test mode named the real tables instead of the test tables.]
+
+use TaxonDefs qw(%TAXON_TABLE_SPEC %TAXON_RANK %RANK_STRING);
+use TableDefs qw(%TABLE);
+use CoreTableDefs;
 use ExternalIdent qw(%IDP);
 use Carp qw(carp croak);
 
@@ -49,20 +54,27 @@ taxonomy table named by C<$tree_table_name>.  As noted above, the main taxonomy 
 called I<taxon_trees>.  For now this is the only one defined, but others may be defined at some
 point.  The new definitions will need to be put into C<TaxonDefs.pm>.
 
+The fields TREE_TABLE, AUTH_TABLE, etc. of the new object hold table specifiers (keys to
+%TABLE), so the name of a table is C<$TABLE{$taxonomy-E<gt>{TREE_TABLE}}>.
+
 =cut
+
+# [Changed by Claude under the guidance of Michael McClennen: the table fields hold table
+# specifiers rather than table names, so that every query names its tables through %TABLE.
+# The field SCRATCH_TABLE is removed: the table ancestry_scratch is no longer used.]
 
 sub new {
 
     my ($class, $dbh, $table_name) = @_;
     
-    my $t = $TAXON_TABLE{$table_name};
+    my $t = $TAXON_TABLE_SPEC{$table_name};
     
     croak "unknown tree table '$table_name'" unless ref $t;
     croak "bad database handle" unless ref $dbh;
     
     my $self = { dbh => $dbh, 
 		 sql_string => '',
-		 TREE_TABLE => $table_name,
+		 TREE_TABLE => $t->{trees},
 		 SEARCH_TABLE => $t->{search},
 	         ATTRS_TABLE => $t->{attrs},
 		 AGES_TABLE => $t->{ages},
@@ -76,7 +88,6 @@ sub new {
 		 OP_CACHE => $t->{opcache},
 		 REFS_TABLE => $t->{refs},
 		 NAMES_TABLE => $t->{names},
-		 SCRATCH_TABLE => 'ancestry_scratch',
 	       };
         
     bless $self, $class;
@@ -447,8 +458,8 @@ sub list_taxa_simple {
     my $other_joins = $taxonomy->taxon_joins('t', $tables);
     $other_joins .= $taxonomy->ref_joins('a', $tables);
     
-    my $auth_table = $taxonomy->{AUTH_TABLE};
-    my $tree_table = $taxonomy->{TREE_TABLE};
+    my $auth_table = $TABLE{$taxonomy->{AUTH_TABLE}};
+    my $tree_table = $TABLE{$taxonomy->{TREE_TABLE}};
     
     $sql = "
 	SELECT $fields
@@ -569,8 +580,8 @@ sub list_subtree {
     my $other_joins = $taxonomy->taxon_joins('t', $tables);
     $other_joins .= $taxonomy->ref_joins('a', $tables);
     
-    my $auth_table = $taxonomy->{AUTH_TABLE};
-    my $tree_table = $taxonomy->{TREE_TABLE};
+    my $auth_table = $TABLE{$taxonomy->{AUTH_TABLE}};
+    my $tree_table = $TABLE{$taxonomy->{TREE_TABLE}};
     
     my $sql =  "SELECT $fields
 		FROM $auth_table as base JOIN $tree_table as tb using (orig_no)
@@ -760,8 +771,8 @@ sub list_taxa {
     my $order_expr = $taxonomy->taxon_order($rel, 'taxa', $options, $tables);
     my $limit_expr = $taxonomy->simple_limit($options);
     
-    my $auth_table = $taxonomy->{AUTH_TABLE};
-    my $tree_table = $taxonomy->{TREE_TABLE};
+    my $auth_table = $TABLE{$taxonomy->{AUTH_TABLE}};
+    my $tree_table = $TABLE{$taxonomy->{TREE_TABLE}};
     
     my $copy_exclusions;
     
@@ -1051,8 +1062,8 @@ sub list_taxa {
     elsif ( $rel eq 'occs' || $rel eq 'specs' )
     {
 	my $occs_table = $options->{table};
-	my $tree_table = $taxonomy->{TREE_TABLE};
-	my $lower_table = $taxonomy->{LOWER_TABLE};
+	my $tree_table = $TABLE{$taxonomy->{TREE_TABLE}};
+	my $lower_table = $TABLE{$taxonomy->{LOWER_TABLE}};
 	
 	croak "you must include the option 'table' if you specify rel = 'occs' or rel = 'specs'" unless $occs_table;
 	
@@ -1128,8 +1139,8 @@ sub find_common_taxa {
     my ($crown_id, $crown_lft, $crown_rgt);
     my ($pan_id);
     
-    my $ATTRS_TABLE = $taxonomy->{ATTRS_TABLE};
-    my $TREE_TABLE = $taxonomy->{TREE_TABLE};
+    my $ATTRS_TABLE = $TABLE{$taxonomy->{ATTRS_TABLE}};
+    my $TREE_TABLE = $TABLE{$taxonomy->{TREE_TABLE}};
     
     # We start by computing the ancestry of the specified base taxa.  The
     # following call will select into the temporary table 'ancestry_temp' the
@@ -1398,11 +1409,11 @@ sub list_associated {
     }
     
     my $dbh = $taxonomy->{dbh};
-    my $refs_table = $taxonomy->{REFS_TABLE};
-    my $auth_table = $taxonomy->{AUTH_TABLE};
-    my $tree_table = $taxonomy->{TREE_TABLE};
-    my $op_cache = $taxonomy->{OP_CACHE};
-    my $op_table = $taxonomy->{OP_TABLE};
+    my $refs_table = $TABLE{$taxonomy->{REFS_TABLE}};
+    my $auth_table = $TABLE{$taxonomy->{AUTH_TABLE}};
+    my $tree_table = $TABLE{$taxonomy->{TREE_TABLE}};
+    my $op_cache = $TABLE{$taxonomy->{OP_CACHE}};
+    my $op_table = $TABLE{$taxonomy->{OP_TABLE}};
     
     $rel = 'current' if $rel eq 'self';
     $rel = 'all_taxa' if $rel eq 'all_records' && $options->{current_only};
@@ -1617,8 +1628,8 @@ sub list_associated {
     elsif ( $rel eq 'occs' || $rel eq 'specs' )
     {
 	my $occs_table = $options->{table};
-	my $tree_table = $taxonomy->{TREE_TABLE};
-	my $lower_table = $taxonomy->{LOWER_TABLE};
+	my $tree_table = $TABLE{$taxonomy->{TREE_TABLE}};
+	my $lower_table = $TABLE{$taxonomy->{LOWER_TABLE}};
 	
 	croak "you must include the option 'table' if you specify rel = 'occs' or rel = 'specs'" unless $occs_table;
 	
@@ -1953,7 +1964,7 @@ sub list_associated {
 			LEFT JOIN $tree_table as t on t.orig_no = base.orig_no
 			LEFT JOIN $auth_table as a on a.taxon_no = o.child_spelling_no
 			LEFT JOIN $auth_table as ap on ap.taxon_no = o.parent_spelling_no
-			LEFT JOIN refs as r on r.reference_no = o.reference_no
+			LEFT JOIN $TABLE{$taxonomy->{REFS_TABLE}} as r on r.reference_no = o.reference_no
 		$outer_joins
 		GROUP BY opinion_no $additional";
 	
@@ -2120,7 +2131,7 @@ sub list_associated {
 	if ( $rel eq 'all_taxa' )
 	{
 	    $query_core = "$refs_table as r
-			JOIN $OCC_MATRIX as m using (reference_no)
+			JOIN $TABLE{OCCURRENCE_MATRIX} as m using (reference_no)
 			JOIN $tree_table as t using (orig_no)
 			JOIN $auth_table as a on a.taxon_no = m.taxon_no
 			$filter_joins"
@@ -2142,7 +2153,7 @@ sub list_associated {
 		: "using (occurrence_no)";
 	    
 	    $query_core = "$occs_table as list
-			JOIN $OCC_MATRIX as m $list_join
+			JOIN $TABLE{OCCURRENCE_MATRIX} as m $list_join
 			JOIN $tree_table as t on t.orig_no = m.orig_no
 			JOIN $auth_table as a on a.taxon_no = m.taxon_no
 			JOIN $refs_table as r on r.reference_no = m.reference_no
@@ -2151,7 +2162,7 @@ sub list_associated {
 	else
 	{
 	    $query_core = " $taxon_joins
-			JOIN $OCC_MATRIX as m on m.orig_no = t.orig_no
+			JOIN $TABLE{OCCURRENCE_MATRIX} as m on m.orig_no = t.orig_no
 			JOIN $auth_table as a on a.taxon_no = m.taxon_no
 			JOIN $refs_table as r on r.reference_no = m.reference_no";
 	}
@@ -2192,7 +2203,7 @@ sub list_associated {
 	if ( $rel eq 'all_taxa' )
 	{
 	    $query_core = "$refs_table as r
-			JOIN $SPEC_MATRIX as ss using (reference_no)
+			JOIN $TABLE{SPECIMEN_MATRIX} as ss using (reference_no)
 			JOIN $tree_table as t on t.orig_no = ss.orig_no
 			JOIN $auth_table as a on a.taxon_no = ss.taxon_no
 			$filter_joins";
@@ -2201,7 +2212,7 @@ sub list_associated {
 	{
 	    my $occs_table = $options->{table};
 	    $query_core = "$occs_table as list
-			JOIN $SPEC_MATRIX as ss using (occurrence_no)
+			JOIN $TABLE{SPECIMEN_MATRIX} as ss using (occurrence_no)
 			JOIN $tree_table as t on t.orig_no = ss.orig_no
 			JOIN $auth_table as a on a.taxon_no = ss.taxon_no
 			JOIN $refs_table as r on r.reference_no = ss.reference_no
@@ -2218,8 +2229,8 @@ sub list_associated {
 	    
 	    my $specs_table = $options->{table};
 	    $query_core = "$specs_table as list
-			LEFT JOIN $OCC_MATRIX as m using (occurrence_no)
-			JOIN $SPEC_MATRIX as ss on ss.specimen_no = list.specimen_no
+			LEFT JOIN $TABLE{OCCURRENCE_MATRIX} as m using (occurrence_no)
+			JOIN $TABLE{SPECIMEN_MATRIX} as ss on ss.specimen_no = list.specimen_no
 				and ss.taxon_no = list.taxon_no
 			JOIN $tree_table as t on t.orig_no = ss.orig_no
 			JOIN $auth_table as a on a.taxon_no = ss.taxon_no
@@ -2229,7 +2240,7 @@ sub list_associated {
 	else
 	{
 	    $query_core = " $taxon_joins
-			JOIN $SPEC_MATRIX as ss on ss.orig_no = t.orig_no
+			JOIN $TABLE{SPECIMEN_MATRIX} as ss on ss.orig_no = t.orig_no
 			JOIN $auth_table as a on a.taxon_no = ss.taxon_no
 			JOIN $refs_table as r on r.reference_no = ss.reference_no";
 	}
@@ -2276,8 +2287,8 @@ sub list_associated {
 	if ( $rel eq 'all_taxa' )
 	{
 	    $query_core = "$refs_table as r
-			JOIN $COLL_MATRIX as c using (reference_no)
-			JOIN $OCC_MATRIX as m using (collection_no)
+			JOIN $TABLE{COLLECTION_MATRIX} as c using (reference_no)
+			JOIN $TABLE{OCCURRENCE_MATRIX} as m using (collection_no)
 			LEFT JOIN $tree_table as t on t.orig_no = m.orig_no
 			LEFT JOIN $auth_table as a on a.taxon_no = m.taxon_no
 			$filter_joins";
@@ -2286,9 +2297,9 @@ sub list_associated {
 	{
 	    my $occs_table = $options->{table};
 	    $query_core = "$occs_table as list
-			JOIN $OCC_MATRIX as m on m.occurrence_no = list.occurrence_no
+			JOIN $TABLE{OCCURRENCE_MATRIX} as m on m.occurrence_no = list.occurrence_no
 				and m.taxon_no = list.taxon_no
-			JOIN $COLL_MATRIX as c using (collection_no)
+			JOIN $TABLE{COLLECTION_MATRIX} as c using (collection_no)
 			JOIN $tree_table as t on t.orig_no = m.orig_no
 			JOIN $auth_table as a on a.taxon_no = m.taxon_no
 			JOIN $refs_table as r on r.reference_no = c.reference_no
@@ -2297,9 +2308,9 @@ sub list_associated {
 	else
 	{
 	    $query_core = " $taxon_joins
-			JOIN $OCC_MATRIX as m on m.orig_no = t.orig_no
+			JOIN $TABLE{OCCURRENCE_MATRIX} as m on m.orig_no = t.orig_no
 			JOIN $auth_table as a on a.taxon_no = m.taxon_no
-			JOIN $COLL_MATRIX as c using (collection_no)
+			JOIN $TABLE{COLLECTION_MATRIX} as c using (collection_no)
 			JOIN $refs_table as r on r.reference_no = c.reference_no";	
 	}
 	
@@ -2342,7 +2353,7 @@ sub list_associated {
 	
 	$sql = "SELECT $count_expr $query_fields
 		FROM ref_collect as base
-			LEFT JOIN refs as r using (reference_no)
+			LEFT JOIN $TABLE{$taxonomy->{REFS_TABLE}} as r using (reference_no)
 			LEFT JOIN $tree_table as t using (orig_no)
 			LEFT JOIN $auth_table as a using (taxon_no)
 			$outer_joins
@@ -2377,7 +2388,7 @@ sub list_associated {
 	# [Added by Claude under the guidance of Michael McClennen]
 	
 	my $outer_joins = $outer_tables->{rs}
-	    ? "LEFT JOIN $REF_SUMMARY as rs using (reference_no)" : '';
+	    ? "LEFT JOIN $TABLE{OCC_REF_SUMMARY} as rs using (reference_no)" : '';
 	
 	# The counts for the block 'collcounts' are the occurrences (including
 	# reidentifications) and specimens entered from each reference in the collection
@@ -2392,19 +2403,19 @@ sub list_associated {
 	    
 	    $outer_joins .= "
 		LEFT JOIN (SELECT rcca.reference_no, count(*) as n_occs
-			FROM (SELECT reference_no, occurrence_no FROM occurrences
+			FROM (SELECT reference_no, occurrence_no FROM $TABLE{OCCURRENCE_DATA}
 				WHERE collection_no = $coll_id
-			      UNION DISTINCT SELECT reference_no, occurrence_no FROM reidentifications
+			      UNION DISTINCT SELECT reference_no, occurrence_no FROM $TABLE{REID_DATA}
 				WHERE collection_no = $coll_id) as rcca
 			GROUP BY reference_no) as rcco on rcco.reference_no = r.reference_no
 		LEFT JOIN (SELECT rxs.reference_no, count(*) as n_specs
-			FROM occurrences as rxo JOIN specimens as rxs using (occurrence_no)
+			FROM $TABLE{OCCURRENCE_DATA} as rxo JOIN $TABLE{SPECIMEN_DATA} as rxs using (occurrence_no)
 			WHERE collection_no = $coll_id GROUP BY reference_no) as rccs
 			on rccs.reference_no = r.reference_no";
 	}
 	
 	$sql = "SELECT $count_expr $query_fields
-		FROM ref_collect as base JOIN refs as r using (reference_no)
+		FROM ref_collect as base JOIN $TABLE{$taxonomy->{REFS_TABLE}} as r using (reference_no)
 			$outer_joins
 		GROUP BY reference_no $order_expr $limit_expr";
 	
@@ -2440,8 +2451,8 @@ sub generate_taxa_list {
     my ($taxonomy, $occs_table, $options, $sql_listref) = @_;
     
     my $dbh = $taxonomy->{dbh};
-    my $tree_table = $taxonomy->{TREE_TABLE};
-    my $lower_table = $taxonomy->{LOWER_TABLE};
+    my $tree_table = $TABLE{$taxonomy->{TREE_TABLE}};
+    my $lower_table = $TABLE{$taxonomy->{LOWER_TABLE}};
     
     my $sql;
     
@@ -2813,9 +2824,9 @@ sub resolve_names {
     
     my $sql_base = "
 	SELECT $fields
-	FROM taxon_search as s join taxon_trees as t using (orig_no)
-		join taxon_attrs as v using (orig_no)
-		join authorities as a using (taxon_no)
+	FROM $TABLE{$taxonomy->{SEARCH_TABLE}} as s join $TABLE{$taxonomy->{TREE_TABLE}} as t using (orig_no)
+		join $TABLE{$taxonomy->{ATTRS_TABLE}} as v using (orig_no)
+		join $TABLE{$taxonomy->{AUTH_TABLE}} as a using (taxon_no)
 	WHERE ";
 	
     my $sql_order = "GROUP BY s.taxon_no ORDER BY v.n_occs desc, s.is_current desc, s.is_exact desc, t.lft asc";
@@ -3428,9 +3439,9 @@ sub lookup_base {
 	
 	my $sql = "
 		SELECT t.orig_no, t.lft, t.rgt, (taxon_rank + 0) as taxon_rank
-		FROM taxon_search as s JOIN taxon_trees as t1 using (orig_no)
-			JOIN taxon_trees as t on t.orig_no = t1.synonym_no
-			JOIN taxon_attrs as v on v.orig_no = t.orig_no
+		FROM $TABLE{$taxonomy->{SEARCH_TABLE}} as s JOIN $TABLE{$taxonomy->{TREE_TABLE}} as t1 using (orig_no)
+			JOIN $TABLE{$taxonomy->{TREE_TABLE}} as t on t.orig_no = t1.synonym_no
+			JOIN $TABLE{$taxonomy->{ATTRS_TABLE}} as v on v.orig_no = t.orig_no
 		WHERE taxon_name like $quoted and taxon_rank > 5 $range_clause
 		GROUP BY orig_no
 		ORDER BY v.taxon_size desc LIMIT 1";
@@ -3461,8 +3472,8 @@ sub lookup_base {
     
     my $sql = "
 	SELECT t.lft, t.rgt
-	FROM taxon_search as s JOIN taxon_trees as t1 using (orig_no)
-		JOIN taxon_trees as t on t.orig_no = t1.synonym_no
+	FROM $TABLE{$taxonomy->{SEARCH_TABLE}} as s JOIN $TABLE{$taxonomy->{TREE_TABLE}} as t1 using (orig_no)
+		JOIN $TABLE{$taxonomy->{TREE_TABLE}} as t on t.orig_no = t1.synonym_no
 	WHERE taxon_name like $quoted and taxon_rank > 5 $range_clause
 	GROUP BY t.orig_no";
     
@@ -3540,8 +3551,8 @@ sub generate_id_string {
 	if ( $base->{type} eq 'txn' && $base->{num} > 0 && $exact )
 	{
 	    my $dbh = $taxonomy->{dbh};
-	    my $TREE_TABLE = $taxonomy->{TREE_TABLE};
-	    my $AUTH_TABLE = $taxonomy->{AUTH_TABLE};
+	    my $TREE_TABLE = $TABLE{$taxonomy->{TREE_TABLE}};
+	    my $AUTH_TABLE = $TABLE{$taxonomy->{AUTH_TABLE}};
 	    my $num = $base->{taxon_no} // '0';
 	    
 	    my ($taxon_no) = $dbh->selectrow_array("
@@ -3591,8 +3602,8 @@ sub generate_id_string {
 		if ( $t->{type} eq 'txn' && $t->{num} > 0 && $exact )
 		{
 		    $dbh //= $taxonomy->{dbh};
-		    $TREE_TABLE //= $taxonomy->{TREE_TABLE};
-		    $AUTH_TABLE //= $taxonomy->{AUTH_TABLE};
+		    $TREE_TABLE //= $TABLE{$taxonomy->{TREE_TABLE}};
+		    $AUTH_TABLE //= $TABLE{$taxonomy->{AUTH_TABLE}};
 		    my $num = $t->{taxon_no} // '0';
 		    
 		    my ($taxon_no) = $dbh->selectrow_array("
@@ -3831,8 +3842,8 @@ sub immediate_filters {
     
     my $dbh = $taxonomy->{dbh};
     
-    my $auth_table = $taxonomy->{AUTH_TABLE};
-    my $tree_table = $taxonomy->{TREE_TABLE};
+    my $auth_table = $TABLE{$taxonomy->{AUTH_TABLE}};
+    my $tree_table = $TABLE{$taxonomy->{TREE_TABLE}};
     
     my $sql = "SELECT t.lft, t.rgt, t.orig_no as junior_no, tb.orig_no as senior_no
 	FROM $auth_table as base JOIN $tree_table as tb using (orig_no)
@@ -3895,8 +3906,8 @@ sub range_filter {
     
     my $dbh = $taxonomy->{dbh};
     
-    my $auth_table = $taxonomy->{AUTH_TABLE};
-    my $tree_table = $taxonomy->{TREE_TABLE};
+    my $auth_table = $TABLE{$taxonomy->{AUTH_TABLE}};
+    my $tree_table = $TABLE{$taxonomy->{TREE_TABLE}};
     
     my $sql = "	SELECT t.lft, t.rgt
 		FROM $auth_table as a JOIN $tree_table as t using (orig_no)
@@ -3941,8 +3952,8 @@ sub depth_filter {
     
     my $dbh = $taxonomy->{dbh};
     
-    my $auth_table = $taxonomy->{AUTH_TABLE};
-    my $tree_table = $taxonomy->{TREE_TABLE};
+    my $auth_table = $TABLE{$taxonomy->{AUTH_TABLE}};
+    my $tree_table = $TABLE{$taxonomy->{TREE_TABLE}};
     
     my $range_table = $options->{immediate} ? 'tb' : 'tb2';
     
@@ -4387,7 +4398,7 @@ sub taxon_filters {
     if ( $options->{published} && $tables_ref->{published_alias} )
     {
 	my $ref_expr = "$tables_ref->{published_alias}.reference_no";
-	my $unpublished = "SELECT * FROM $taxonomy->{REFS_TABLE} as pr " .
+	my $unpublished = "SELECT * FROM $TABLE{$taxonomy->{REFS_TABLE}} as pr " .
 	    "WHERE pr.reference_no = $ref_expr and pr.publication_type = 'unpublished'";
 	
 	if ( $options->{published} eq 'yes' )
@@ -5694,42 +5705,42 @@ sub taxon_joins {
     
     my $joins = '';
     
-    $joins .= "\t\tLEFT JOIN $taxonomy->{INTS_TABLE} as ph on ph.ints_no = $mt.ints_no\n"
+    $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{INTS_TABLE}} as ph on ph.ints_no = $mt.ints_no\n"
 	if $tables_hash->{ph};
-    $joins .= "\t\tLEFT JOIN $taxonomy->{LOWER_TABLE} as pl on pl.orig_no = $mt.orig_no\n"
+    $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{LOWER_TABLE}} as pl on pl.orig_no = $mt.orig_no\n"
 	if $tables_hash->{pl};
-    $joins .= "\t\tLEFT JOIN $taxonomy->{COUNTS_TABLE} as pc on pc.orig_no = $mt.synonym_no\n"
+    $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{COUNTS_TABLE}} as pc on pc.orig_no = $mt.synonym_no\n"
 	if $tables_hash->{pc};
-    $joins .= "\t\tLEFT JOIN $taxonomy->{TREE_TABLE} as pt on pt.orig_no = $mt.senpar_no\n"
+    $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{TREE_TABLE}} as pt on pt.orig_no = $mt.senpar_no\n"
 	if $tables_hash->{pt};
-    $joins .= "\t\tLEFT JOIN $taxonomy->{TREE_TABLE} as ipt on ipt.orig_no = $mt.immpar_no\n"
+    $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{TREE_TABLE}} as ipt on ipt.orig_no = $mt.immpar_no\n"
 	if $tables_hash->{ipt};
     
     if ( $tables_hash->{tt} )
     {
-	$joins .= "\t\tLEFT JOIN $taxonomy->{AUTH_TABLE} as tta on tta.taxon_no = a.type_taxon_no\n";
-	$joins .= "\t\tLEFT JOIN $taxonomy->{TREE_TABLE} as tt on tt.orig_no = tta.orig_no\n";
+	$joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{AUTH_TABLE}} as tta on tta.taxon_no = a.type_taxon_no\n";
+	$joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{TREE_TABLE}} as tt on tt.orig_no = tta.orig_no\n";
     }
     
-    $joins .= "\t\tLEFT JOIN $taxonomy->{TREE_TABLE} as vt on vt.orig_no = $mt.accepted_no\n"
+    $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{TREE_TABLE}} as vt on vt.orig_no = $mt.accepted_no\n"
 	if $tables_hash->{vt} || $tables_hash->{e};
-    $joins .= "\t\tLEFT JOIN $taxonomy->{ATTRS_TABLE} as v on v.orig_no = $mt.orig_no\n"
+    $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{ATTRS_TABLE}} as v on v.orig_no = $mt.orig_no\n"
 	if $tables_hash->{v};
-    $joins .= "\t\tLEFT JOIN $INTERVAL_MAP as app on app.early_age = v.first_early_age
+    $joins .= "\t\tLEFT JOIN $TABLE{INTERVAL_MAP} as app on app.early_age = v.first_early_age
 		and app.late_age = v.last_late_age and app.scale_no = 1\n"
 	if $tables_hash->{app};
-    $joins .= "\t\tLEFT JOIN $taxonomy->{NAMES_TABLE} as n on n.taxon_no = $mt.spelling_no\n"
+    $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{NAMES_TABLE}} as n on n.taxon_no = $mt.spelling_no\n"
 	if $tables_hash->{n};
-    $joins .= "\t\tLEFT JOIN $taxonomy->{NAMES_TABLE} as nn on nn.taxon_no = a.taxon_no\n"
+    $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{NAMES_TABLE}} as nn on nn.taxon_no = a.taxon_no\n"
 	if $tables_hash->{nn};
-    $joins .= "\t\tLEFT JOIN $taxonomy->{ECOTAPH_TABLE} as e on e.orig_no = vt.orig_no\n"
+    $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{ECOTAPH_TABLE}} as e on e.orig_no = vt.orig_no\n"
 	if $tables_hash->{e};
-    $joins .= "\t\tLEFT JOIN $taxonomy->{ETBASIS_TABLE} as etb on etb.orig_no = vt.orig_no\n"
+    $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{ETBASIS_TABLE}} as etb on etb.orig_no = vt.orig_no\n"
 	if $tables_hash->{etb};
 
-    $joins .= "\t\tLEFT JOIN person as dp on dp.person_no = a.discussed_by"
+    $joins .= "\t\tLEFT JOIN $TABLE{PERSON_DATA} as dp on dp.person_no = a.discussed_by"
 	if $tables_hash->{dp};
-    # $joins .= "\t\tLEFT JOIN $taxonomy->{REFS_TABLE} as r on r.reference_no = a.reference_no\n"
+    # $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{REFS_TABLE}} as r on r.reference_no = a.reference_no\n"
     # 	if $tables_hash->{r};
     
     return $joins;
@@ -5742,7 +5753,7 @@ sub ref_joins {
     
     my $joins = '';
     
-    $joins .= "\t\tLEFT JOIN $taxonomy->{REFS_TABLE} as r on r.reference_no = a.reference_no\n"
+    $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{REFS_TABLE}} as r on r.reference_no = a.reference_no\n"
     	if $tables_hash->{r};
     
     # We can add additional joins here if they become necessary (i.e. because
@@ -5758,13 +5769,13 @@ sub opinion_joins {
     
     my $joins = '';
     
-    $joins .= "\t\tJOIN $taxonomy->{OP_TABLE} as oo on oo.opinion_no = $mt.opinion_no\n"
+    $joins .= "\t\tJOIN $TABLE{$taxonomy->{OP_TABLE}} as oo on oo.opinion_no = $mt.opinion_no\n"
 	if $tables_hash->{oo};
-    $joins .= "\t\tLEFT JOIN $taxonomy->{TREE_TABLE} as pt on pt.orig_no = $mt.parent_no\n"
+    $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{TREE_TABLE}} as pt on pt.orig_no = $mt.parent_no\n"
 	if $tables_hash->{pt};
-    $joins .= "\t\tLEFT JOIN $taxonomy->{ATTRS_TABLE} as cv on cv.orig_no = $mt.orig_no\n"
+    $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{ATTRS_TABLE}} as cv on cv.orig_no = $mt.orig_no\n"
 	if $tables_hash->{cv};
-    $joins .= "\t\tLEFT JOIN $taxonomy->{ATTRS_TABLE} as pv on pv.orig_no = $mt.parent_no\n"
+    $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{ATTRS_TABLE}} as pv on pv.orig_no = $mt.parent_no\n"
 	if $tables_hash->{pv};
     
     return $joins;
@@ -5777,12 +5788,12 @@ sub opinion_joins {
     
 #     if ( $options->{all_variants} )
 #     {
-# 	return "\t\tJOIN $taxonomy->{AUTH_TABLE} as a on a.orig_no = t.orig_no\n";
+# 	return "\t\tJOIN $TABLE{$taxonomy->{AUTH_TABLE}} as a on a.orig_no = t.orig_no\n";
 #     }
     
 #     else
 #     {
-# 	return "\t\tJOIN $taxonomy->{AUTH_TABLE} as a on a.taxon_no = t.spelling_no\n";
+# 	return "\t\tJOIN $TABLE{$taxonomy->{AUTH_TABLE}} as a on a.taxon_no = t.spelling_no\n";
 #     }
 # }
 
@@ -5845,8 +5856,8 @@ sub compute_ancestry {
     my ($taxonomy, $base_string, $immediate, $options) = @_;
     
     my $dbh = $taxonomy->{dbh};
-    my $AUTH_TABLE = $taxonomy->{AUTH_TABLE};
-    my $TREE_TABLE = $taxonomy->{TREE_TABLE};
+    my $AUTH_TABLE = $TABLE{$taxonomy->{AUTH_TABLE}};
+    my $TREE_TABLE = $TABLE{$taxonomy->{TREE_TABLE}};
     
     my $result;
     
@@ -5900,7 +5911,7 @@ sub add_ancestry {
     my ($taxonomy, $table_name, $options) = @_;
     
     my $dbh = $taxonomy->{dbh};
-    my $TREE_TABLE = $taxonomy->{TREE_TABLE};
+    my $TREE_TABLE = $TABLE{$taxonomy->{TREE_TABLE}};
     
     my $result;
     

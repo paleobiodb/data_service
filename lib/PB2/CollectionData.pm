@@ -17,9 +17,12 @@ package PB2::CollectionData;
 
 use HTTP::Validate qw(:validators);
 
-use TableDefs qw(%TABLE $COLL_MATRIX $COLL_BINS $COLL_LITH $COLL_STRATA $COUNTRY_MAP
-		 $PALEOCOORDS $GEOPLATES $INTERVAL_DATA $SCALE_MAP $INTERVAL_MAP
-		 $INTERVAL_BUFFER $PVL_MATRIX $BIN_LOC);
+# [Changed by Claude under the guidance of Michael McClennen: the queries in this module
+# name every table through %TABLE. Some named them directly, or through constants such
+# as $COLL_MATRIX, so that in test mode they read the real tables instead of the test
+# tables. The constants are no longer imported.]
+
+use TableDefs qw(%TABLE);
 use CoreTableDefs;
 use ExternalIdent qw(generate_identifier %IDP %IDRE VALID_IDENTIFIER);
 use IntervalBase qw(ts_defined ts_record ts_boundary_list ts_boundary_name);
@@ -2105,7 +2108,7 @@ sub list_colls {
     {
 	$request->{main_sql} = "
 	SELECT count(distinct c.collection_no)
-	FROM coll_matrix as c STRAIGHT_JOIN collections as cc using (collection_no)
+	FROM $TABLE{COLLECTION_MATRIX} as c STRAIGHT_JOIN $TABLE{COLLECTION_DATA} as cc using (collection_no)
 		$base_joins
         WHERE $filter_string";
 	
@@ -2134,7 +2137,7 @@ sub list_colls {
     {
 	$request->{main_sql} = "
 	SELECT $calc $fields
-	FROM coll_matrix as c STRAIGHT_JOIN collections as cc using (collection_no)
+	FROM $TABLE{COLLECTION_MATRIX} as c STRAIGHT_JOIN $TABLE{COLLECTION_DATA} as cc using (collection_no)
 		$base_joins
         WHERE $filter_string
 	GROUP BY c.collection_no
@@ -2278,16 +2281,16 @@ sub summary {
     
     my $summary_joins = '';
     
-    $summary_joins .= "JOIN $COLL_MATRIX as c on s.bin_id = c.bin_id_${bin_level}\n"
+    $summary_joins .= "JOIN $TABLE{COLLECTION_MATRIX} as c on s.bin_id = c.bin_id_${bin_level}\n"
 	if $tables->{c};
     
-    $summary_joins .= "JOIN collections as cc using (collection_no)\n" if $tables->{cc};
+    $summary_joins .= "JOIN $TABLE{COLLECTION_DATA} as cc using (collection_no)\n" if $tables->{cc};
     
     $summary_joins .= $request->generateJoinList('s', $tables);
     
     if ( $request->has_block('1.2:summary:paleoloc') )
     {
-	$summary_joins .= "LEFT JOIN paleocoords_bins as sp using (bin_id, interval_no)\n";
+	$summary_joins .= "LEFT JOIN $TABLE{PCOORD_BINS_DATA} as sp using (bin_id, interval_no)\n";
 	
 	my $pgm = $request->{my_plate_model} || $PCOORD_DEFAULT;
 	
@@ -2338,11 +2341,11 @@ sub summary {
     {
 	$request->{main_sql} = "
 	SELECT $calc innerq.*, im.cx_int_no
-	FROM (SELECT $fields FROM $COLL_BINS as s $summary_joins
+	FROM (SELECT $fields FROM $TABLE{SUMMARY_BINS} as s $summary_joins
 		WHERE $filter_string
 		GROUP BY s.bin_id
 		ORDER BY s.bin_id $limit) as innerq
-	left join $INTERVAL_MAP as im on im.early_age = innerq.early_age and im.late_age = innerq.late_age";
+	left join $TABLE{INTERVAL_MAP} as im on im.early_age = innerq.early_age and im.late_age = innerq.late_age";
     }
     
     # Otherwise we just need a single query.
@@ -2351,7 +2354,7 @@ sub summary {
     {
 	$request->{main_sql} = "
 	SELECT $calc $fields
-	FROM $COLL_BINS as s $summary_joins
+	FROM $TABLE{SUMMARY_BINS} as s $summary_joins
 	WHERE $filter_string
 	GROUP BY s.bin_id
 	ORDER BY s.bin_id $limit";
@@ -2475,10 +2478,10 @@ sub refs {
 	$request->{main_sql} = <<~END_SQL;
 	SELECT $calc $fields, s.reference_rank, is_primary, if(s.is_primary, 'P', 'S') as ref_type
 	FROM (SELECT c.reference_no, count(*) as reference_rank, 1 as is_primary
-	    FROM $COLL_MATRIX as c straight_join collections as cc using (collection_no)
+	    FROM $TABLE{COLLECTION_MATRIX} as c straight_join $TABLE{COLLECTION_DATA} as cc using (collection_no)
 	        $inner_join_list
 	    WHERE $filter_string
-	    GROUP BY c.reference_no) as s straight_join refs as r on r.reference_no = s.reference_no
+	    GROUP BY c.reference_no) as s straight_join $TABLE{REFERENCE_DATA} as r on r.reference_no = s.reference_no
 	$outer_join_list
 	WHERE $ref_filter_string
 	ORDER BY $order
@@ -2491,11 +2494,11 @@ sub refs {
 	$request->{main_sql} = <<~END_SQL;
 	SELECT $calc $fields, s.reference_rank, is_primary, if(s.is_primary, 'P', 'S') as ref_type
 	FROM (SELECT sr.reference_no, count(*) as reference_rank, 0 as is_primary
-	    FROM $COLL_MATRIX as c straight_join collections as cc using (collection_no)
-	        join secondary_refs as sr using (collection_no)
+	    FROM $TABLE{COLLECTION_MATRIX} as c straight_join $TABLE{COLLECTION_DATA} as cc using (collection_no)
+	        join $TABLE{COLLECTION_REFS} as sr using (collection_no)
 	        $inner_join_list
 	    WHERE $filter_string and sr.reference_no <> c.reference_no
-	    GROUP BY sr.reference_no) as s straight_join refs as r on r.reference_no = s.reference_no
+	    GROUP BY sr.reference_no) as s straight_join $TABLE{REFERENCE_DATA} as r on r.reference_no = s.reference_no
 	$outer_join_list
 	WHERE $ref_filter_string
 	ORDER BY $order
@@ -2508,16 +2511,16 @@ sub refs {
 	$request->{main_sql} = <<~END_SQL;
 	SELECT $calc $fields, s.reference_rank, is_primary, if(s.is_primary, 'P', 'S') as ref_type
 	FROM (SELECT c.reference_no, count(*) as reference_rank, 1 as is_primary
-	    FROM $COLL_MATRIX as c straight_join collections as cc using (collection_no)
+	    FROM $TABLE{COLLECTION_MATRIX} as c straight_join $TABLE{COLLECTION_DATA} as cc using (collection_no)
 	        $inner_join_list
 	    WHERE $filter_string
 	    GROUP BY c.reference_no
 	    UNION SELECT sr.reference_no, count(*) as reference_rank, 0 as is_primary
-	    FROM $COLL_MATRIX as c straight_join collections as cc using (collection_no)
-	        join secondary_refs as sr using (collection_no)
+	    FROM $TABLE{COLLECTION_MATRIX} as c straight_join $TABLE{COLLECTION_DATA} as cc using (collection_no)
+	        join $TABLE{COLLECTION_REFS} as sr using (collection_no)
 	        $inner_join_list
 	    WHERE $filter_string and sr.reference_no <> c.reference_no
-	    GROUP BY sr.reference_no) as s straight_join refs as r on r.reference_no = s.reference_no
+	    GROUP BY sr.reference_no) as s straight_join $TABLE{REFERENCE_DATA} as r on r.reference_no = s.reference_no
 	$outer_join_list
 	WHERE $ref_filter_string
 	ORDER BY $order
@@ -2629,11 +2632,11 @@ sub list_coll_strata {
     
     # Add the collections table if we are doing access control.
     
-    $base_joins = "JOIN collections as cc using (collection_no)\n" . $base_joins if $tables->{cc};
+    $base_joins = "JOIN $TABLE{COLLECTION_DATA} as cc using (collection_no)\n" . $base_joins if $tables->{cc};
     
     $request->{main_sql} = "
 	SELECT $calc $fields, $strata_fields
-	FROM coll_strata as cs JOIN coll_matrix as c using (collection_no)
+	FROM $TABLE{COLLECTION_STRATA} as cs JOIN $TABLE{COLLECTION_MATRIX} as c using (collection_no)
 		$base_joins
         WHERE $filter_string
 	GROUP BY $group_expr
@@ -2701,7 +2704,7 @@ sub strata_auto {
     
     # Add the collections table if we are doing access control.
     
-    # $base_joins = "JOIN collections as cc using (collection_no)\n" . $base_joins if
+    # $base_joins = "JOIN $TABLE{COLLECTION_DATA} as cc using (collection_no)\n" . $base_joins if
     # $tables->{cc};
     
     $request->{main_sql} = "
@@ -2829,10 +2832,10 @@ sub auto_complete_col {
 	SELECT collection_no, 'col' as record_type, collection_name as name,
 		$country_field as cc_list, n_occs,
 		ei.interval_name as early_interval, li.interval_name as late_interval
-	FROM collections as cc join $COLL_MATRIX as c using (collection_no)
-		left join $COUNTRY_MAP as cm using (cc)
-		left join $INTERVAL_DATA as ei on ei.interval_no = c.early_int_no
-		left join $INTERVAL_DATA as li on li.interval_no = c.late_int_no
+	FROM $TABLE{COLLECTION_DATA} as cc join $TABLE{COLLECTION_MATRIX} as c using (collection_no)
+		left join $TABLE{COUNTRY_MAP} as cm using (cc)
+		left join $TABLE{INTERVAL_DATA} as ei on ei.interval_no = c.early_int_no
+		left join $TABLE{INTERVAL_DATA} as li on li.interval_no = c.late_int_no
 	WHERE $filter_string
 	ORDER BY n_occs desc LIMIT $limit";
     
@@ -3364,7 +3367,7 @@ sub generateAccessFilter {
 	push @clauses, "cc.authorizer_no = '$authorizer_no'";
 	push @clauses, "cc.enterer_no = '$enterer_no'";
 	
-	my $sql = "SELECT research_group FROM person WHERE person_no=$authorizer_no";
+	my $sql = "SELECT research_group FROM $TABLE{PERSON_DATA} WHERE person_no=$authorizer_no";
 	
 	my ($grouplist) = $dbh->selectrow_array($sql);
 	
@@ -5306,7 +5309,7 @@ sub verify_coll_param {
 	my $direct_values = join(',', @direct_list);
 	
 	my $sql = "
-	SELECT distinct $db_field FROM collections
+	SELECT distinct $db_field FROM $TABLE{COLLECTION_DATA}
 	WHERE $db_field in ($direct_values)";
 	
 	print STDERR "$sql\n\n" if $request->debug;
@@ -5471,7 +5474,7 @@ sub generatePrevalenceFilters {
 	my $quoted_name = $dbh->quote($interval_name);
 	
 	my $sql = "
-		SELECT interval_no FROM $INTERVAL_DATA
+		SELECT interval_no FROM $TABLE{INTERVAL_DATA}
 		WHERE interval_name like $quoted_name";
 	
 	($interval_no) = $dbh->selectrow_array($sql);
@@ -5984,9 +5987,9 @@ sub generateJoinList {
     
     # Create the necessary join expressions.
     
-    $join_list .= "JOIN occ_matrix as o on o.collection_no = c.collection_no\n"
+    $join_list .= "JOIN $TABLE{OCCURRENCE_MATRIX} as o on o.collection_no = c.collection_no\n"
 	if $tables->{o};
-    $join_list .= "JOIN occurrences as oc using (occurrence_no)\n"
+    $join_list .= "JOIN $TABLE{OCCURRENCE_DATA} as oc using (occurrence_no)\n"
 	if $tables->{oc};
     if ( $tables->{t} || $tables->{tf} || $tables->{v} )
     {
@@ -5994,39 +5997,39 @@ sub generateJoinList {
 		       "JOIN taxon_trees as t use index (lft) using (orig_no)\n" :
 		       "JOIN taxon_trees as t using (orig_no)\n");
     }
-    $join_list .= "JOIN taxon_trees as tv on tv.orig_no = t.accepted_no\n"
+    $join_list .= "JOIN $TABLE{TAXON_TREES} as tv on tv.orig_no = t.accepted_no\n"
 	if $tables->{tv};
-    $join_list .= "JOIN taxon_attrs as v on v.orig_no = $t.orig_no\n"
+    $join_list .= "JOIN $TABLE{TAXON_ATTRS} as v on v.orig_no = $t.orig_no\n"
 	if $tables->{v};
-    $join_list .= "LEFT JOIN taxon_lower as pl on pl.orig_no = $t.orig_no\n"
+    $join_list .= "LEFT JOIN $TABLE{TAXON_LOWER} as pl on pl.orig_no = $t.orig_no\n"
 	if $tables->{pl};
-    $join_list .= "LEFT JOIN taxon_ints as ph on ph.ints_no = $t.ints_no\n"
+    $join_list .= "LEFT JOIN $TABLE{TAXON_INTS} as ph on ph.ints_no = $t.ints_no\n"
 	if $tables->{ph};
-    $join_list .= "JOIN coll_strata as cs on cs.collection_no = c.collection_no\n"
+    $join_list .= "JOIN $TABLE{COLLECTION_STRATA} as cs on cs.collection_no = c.collection_no\n"
 	if $tables->{cs};
-    $join_list .= "LEFT JOIN refs as r on r.reference_no = c.reference_no\n"
+    $join_list .= "LEFT JOIN $TABLE{REFERENCE_DATA} as r on r.reference_no = c.reference_no\n"
 	if $tables->{r};
-    $join_list .= "LEFT JOIN secondary_refs as sr on sr.collection_no = c.collection_no\n"
+    $join_list .= "LEFT JOIN $TABLE{COLLECTION_REFS} as sr on sr.collection_no = c.collection_no\n"
 	if $tables->{sr};
-    $join_list .= "LEFT JOIN person as ppa on ppa.person_no = c.authorizer_no\n"
+    $join_list .= "LEFT JOIN $TABLE{PERSON_DATA} as ppa on ppa.person_no = c.authorizer_no\n"
 	if $tables->{ppa};
-    $join_list .= "LEFT JOIN person as ppe on ppe.person_no = c.enterer_no\n"
+    $join_list .= "LEFT JOIN $TABLE{PERSON_DATA} as ppe on ppe.person_no = c.enterer_no\n"
 	if $tables->{ppe};
-    $join_list .= "LEFT JOIN person as ppm on ppm.person_no = c.modifier_no\n"
+    $join_list .= "LEFT JOIN $TABLE{PERSON_DATA} as ppm on ppm.person_no = c.modifier_no\n"
 	if $tables->{ppm};
-    $join_list .= "LEFT JOIN $INTERVAL_MAP as im on im.early_age = $mt.early_age and im.late_age = $mt.late_age and scale_no = 1\n"
+    $join_list .= "LEFT JOIN $TABLE{INTERVAL_MAP} as im on im.early_age = $mt.early_age and im.late_age = $mt.late_age and scale_no = 1\n"
 	if $tables->{im};
     
-    $join_list .= "LEFT JOIN $INTERVAL_DATA as ei on ei.interval_no = $mt.early_int_no\n"
+    $join_list .= "LEFT JOIN $TABLE{INTERVAL_DATA} as ei on ei.interval_no = $mt.early_int_no\n"
 	if $tables->{ei};
-    $join_list .= "LEFT JOIN $INTERVAL_DATA as li on li.interval_no = $mt.late_int_no\n"
+    $join_list .= "LEFT JOIN $TABLE{INTERVAL_DATA} as li on li.interval_no = $mt.late_int_no\n"
 	if $tables->{li};
-    $join_list .= "LEFT JOIN $COUNTRY_MAP as ccmap on ccmap.cc = c.cc\n"
+    $join_list .= "LEFT JOIN $TABLE{COUNTRY_MAP} as ccmap on ccmap.cc = c.cc\n"
 	if $tables->{ccmap};
     
-    $join_list .= "JOIN $BIN_LOC as bl using (bin_id)\n" if $tables->{bl};
+    $join_list .= "JOIN $TABLE{SUMMARY_LOC} as bl using (bin_id)\n" if $tables->{bl};
     
-    $join_list .= "LEFT JOIN $COLL_LITH as cl on cl.collection_no = c.collection_no\n"
+    $join_list .= "LEFT JOIN $TABLE{COLLECTION_LITHS} as cl on cl.collection_no = c.collection_no\n"
 	if $tables->{cl};
     
     $join_list .= "LEFT JOIN $TABLE{COLLECTION_UNITS} as msu on msu.collection_no = c.collection_no\n"
@@ -6727,7 +6730,7 @@ sub fetch_subset_collections {
     my $collection_no = $record->{collection_no};
     $collection_no =~ s/^.*://;
     
-    my $sql = "SELECT collection_no, collection_name FROM collections
+    my $sql = "SELECT collection_no, collection_name FROM $TABLE{COLLECTION_DATA}
 		WHERE collection_subset = " . $dbh->quote($collection_no);
 
     if ( $request->debug && ! $record->{subset_debug_print} )

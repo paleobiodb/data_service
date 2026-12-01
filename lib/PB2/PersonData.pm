@@ -11,6 +11,9 @@ use strict;
 
 package PB2::PersonData;
 
+# [Changed by Claude under the guidance of Michael McClennen: the queries name the person
+# table through %TABLE, rather than directly.]
+
 use TableDefs qw(%TABLE);
 use ExternalIdent qw(generate_identifier %IDP VALID_IDENTIFIER);
 
@@ -359,7 +362,7 @@ sub people_auto {
     
     $request->{main_sql} = "
 	SELECT $count $fields
-	FROM person as p
+	FROM $TABLE{PERSON_DATA} as p
 	WHERE $filter_string
 	ORDER BY p.reversed_name $limit";
     
@@ -409,7 +412,7 @@ sub auto_complete_prs {
     
     my $sql = "
 	SELECT person_no, name, country, institution, 'prs' as record_type
-	FROM person as p
+	FROM $TABLE{PERSON_DATA} as p
 	WHERE $filter_string
 	ORDER BY reversed_name asc LIMIT $limit";
     

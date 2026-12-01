@@ -16,6 +16,8 @@ use Carp qw(carp croak);
 
 use CoreFunction qw(connectDB configData);
 use Taxonomy;
+use TableDefs qw(%TABLE);	# [Added by Claude under the guidance of Michael McClennen:
+				# the Taxonomy object holds table specifiers]
 
 use Data::Dumper;
 
@@ -50,12 +52,12 @@ my $TX1 = '147919';
 my $NAME2 = 'Stegosauridae';
 my $ID2 = '38803';
 
-my $TREE_TABLE = $taxonomy->{TREE_TABLE};
-my $AUTH_TABLE = $taxonomy->{AUTH_TABLE};
-my $ATTRS_TABLE = $taxonomy->{ATTRS_TABLE};
-my $INTS_TABLE = $taxonomy->{INTS_TABLE};
-my $COUNTS_TABLE = $taxonomy->{COUNTS_TABLE};
-my $REFS_TABLE = $taxonomy->{REFS_TABLE};
+my $TREE_TABLE = $TABLE{$taxonomy->{TREE_TABLE}};
+my $AUTH_TABLE = $TABLE{$taxonomy->{AUTH_TABLE}};
+my $ATTRS_TABLE = $TABLE{$taxonomy->{ATTRS_TABLE}};
+my $INTS_TABLE = $TABLE{$taxonomy->{INTS_TABLE}};
+my $COUNTS_TABLE = $TABLE{$taxonomy->{COUNTS_TABLE}};
+my $REFS_TABLE = $TABLE{$taxonomy->{REFS_TABLE}};
 
 my (%SIMPLE_T, %SIMPLE_A, %DATA_T, %DATA_A);
 my (%LINK, %APP, %ATTR, %PARENT, %SIZE, %PHYLO, %COUNTS, %CRMOD);

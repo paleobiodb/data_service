@@ -12,7 +12,12 @@ package PB2::ReferenceData;
 
 use HTTP::Validate qw(:validators);
 
-use TableDefs qw(%TABLE $REF_SUMMARY);
+# [Changed by Claude under the guidance of Michael McClennen: the queries name every table
+# through %TABLE, rather than directly or through constants such as $COLL_MATRIX, which
+# in test mode named the real tables instead of the test tables. The constants are no
+# longer imported.]
+
+use TableDefs qw(%TABLE);
 use CoreTableDefs;
 use ExternalIdent qw(VALID_IDENTIFIER generate_identifier %IDP);
 use ReferenceMatch qw(split_authorlist parse_authorname);
@@ -1554,13 +1559,13 @@ sub generate_join_list {
 
     my $join_list = '';
     
-    $join_list .= "    LEFT JOIN $REF_SUMMARY as rs on rs.reference_no = r.reference_no\n"
+    $join_list .= "    LEFT JOIN $TABLE{OCC_REF_SUMMARY} as rs on rs.reference_no = r.reference_no\n"
 	if $tables_hash->{rs};
 
-    $join_list .= "    LEFT JOIN (SELECT rcca.reference_no, count(*) as n_occs FROM (SELECT reference_no, occurrence_no from occurrences WHERE collection_no = $request->{my_count_id} UNION DISTINCT SELECT reference_no, occurrence_no from reidentifications WHERE collection_no = $request->{my_count_id}) as rcca group by reference_no) as rcco on rcco.reference_no = r.reference_no\n"
+    $join_list .= "    LEFT JOIN (SELECT rcca.reference_no, count(*) as n_occs FROM (SELECT reference_no, occurrence_no from $TABLE{OCCURRENCE_DATA} WHERE collection_no = $request->{my_count_id} UNION DISTINCT SELECT reference_no, occurrence_no from $TABLE{REID_DATA} WHERE collection_no = $request->{my_count_id}) as rcca group by reference_no) as rcco on rcco.reference_no = r.reference_no\n"
 	if $tables_hash->{rcco} && $request->{my_count_id};
 
-    $join_list .= "    LEFT JOIN (SELECT rxs.reference_no, count(*) as n_specs FROM occurrences as rxo JOIN specimens as rxs using (occurrence_no) WHERE collection_no = $request->{my_count_id} GROUP BY reference_no) as rccs on rccs.reference_no = r.reference_no\n"
+    $join_list .= "    LEFT JOIN (SELECT rxs.reference_no, count(*) as n_specs FROM $TABLE{OCCURRENCE_DATA} as rxo JOIN $TABLE{SPECIMEN_DATA} as rxs using (occurrence_no) WHERE collection_no = $request->{my_count_id} GROUP BY reference_no) as rccs on rccs.reference_no = r.reference_no\n"
 	if $tables_hash->{rccs} && $request->{my_count_id};
     
     return $join_list;

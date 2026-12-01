@@ -17,6 +17,11 @@ use TaxonDefs qw(%UNS_NAME %TAXON_RANK);
 use IntervalBase qw(ts_boundary_list ts_boundary_no ts_boundary_name ts_boundary_next
 		    INTL_SCALE BIN_SCALE);
 use Taxonomy;
+
+# [Added by Claude under the guidance of Michael McClennen: the fields of the Taxonomy
+# object hold table specifiers, which are looked up in %TABLE.]
+
+use TableDefs qw(%TABLE);
 use ExternalIdent qw(extract_num);
 
 use Try::Tiny;
@@ -1205,7 +1210,7 @@ sub get_taxon_depths {
     my ($request) = @_;
     
     my $dbh = $request->get_connection;
-    my $tree_table = $request->{my_taxonomy}{TREE_TABLE};
+    my $tree_table = $TABLE{$request->{my_taxonomy}->{TREE_TABLE}};
     
     my @taxon_nos = grep { /^\d+$/ } keys %taxon_node;
     
@@ -1875,8 +1880,8 @@ sub generate_prevalence {
     $orig_string ||= '0';
     
     my $sql = "
-	SELECT orig_no, name, lft, rgt, image_no FROM $taxonomy->{TREE_TABLE}
-		JOIN $taxonomy->{ATTRS_TABLE} using (orig_no)
+	SELECT orig_no, name, lft, rgt, image_no FROM $TABLE{$taxonomy->{TREE_TABLE}}
+		JOIN $TABLE{$taxonomy->{ATTRS_TABLE}} using (orig_no)
 	WHERE orig_no in ($orig_string)";
     
     my $taxa = $dbh->selectall_arrayref($sql, { Slice => { } });

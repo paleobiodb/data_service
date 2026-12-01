@@ -34,6 +34,17 @@ use ResourceDefs;
     set_table_name(TAXON_NAMES => 'taxon_names');
     set_table_name(TAXON_PICS => 'taxon_pics');
     
+    # [Added by Claude under the guidance of Michael McClennen: the other tables of the
+    # taxonomy, so that the queries of the data service can name them through %TABLE. The
+    # Taxonomy object holds these specifiers.]
+    
+    set_table_name(TAXON_ECOTAPH => 'taxon_ecotaph');
+    set_table_name(TAXON_ETBASIS => 'taxon_etbasis');
+    set_table_name(TAXON_SEARCH => 'taxon_search');
+    set_table_name(TAXON_AGES => 'taxon_ages');
+    set_table_name(TAXON_COUNTS => 'taxon_counts');
+    set_table_name(OPINION_CACHE => 'order_opinions');
+    
     set_table_name(AUTHORITY_DATA => 'authorities');
     set_table_property('AUTHORITY_DATA', CAN_POST => 'NOT_STUDENT');
     set_table_property('AUTHORITY_DATA', CAN_MODIFY => 'NOT_STUDENT');
@@ -291,6 +302,14 @@ use ResourceDefs;
     # whose methods were not reached by any route, and which has also been deleted.]
     
     set_table_name(INTERVAL_MAJOR_MAP => 'int_major_map');
+    
+    # [Added by Claude under the guidance of Michael McClennen: the tables that map age
+    # ranges to intervals, so that the queries of the data service can name them through
+    # %TABLE.]
+    
+    set_table_name(INTERVAL_MAP => 'interval_map');
+    set_table_name(INTERVAL_BRACKET => 'interval_bracket');
+    set_table_name(INTERVAL_BUFFER => 'interval_buffer');
     
     # Paleocoordinate tables
     

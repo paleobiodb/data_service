@@ -14,6 +14,8 @@ use Test::Deep;
 
 use CoreFunction qw(connectDB configData);
 use Taxonomy;
+use TableDefs qw(%TABLE);	# [Added by Claude under the guidance of Michael McClennen:
+				# the Taxonomy object holds table specifiers]
 
 use Data::Dumper;
 
@@ -43,9 +45,9 @@ unless ( ok(defined $dbh && defined $taxonomy, "dbh acquired and taxonomy instan
 
 # Define some test data to compare against the database results
 
-my $TREE_TABLE = $taxonomy->{TREE_TABLE};
-my $ATTRS_TABLE = $taxonomy->{ATTRS_TABLE};
-my $COUNTS_TABLE = $taxonomy->{COUNTS_TABLE};
+my $TREE_TABLE = $TABLE{$taxonomy->{TREE_TABLE}};
+my $ATTRS_TABLE = $TABLE{$taxonomy->{ATTRS_TABLE}};
+my $COUNTS_TABLE = $TABLE{$taxonomy->{COUNTS_TABLE}};
 
 my $NAME1 = 'Dascillidae';
 my $ID1 = 69296;

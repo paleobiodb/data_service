@@ -18,9 +18,13 @@ use Carp qw(carp croak);
 use TableDefs qw(%TABLE);
 use CoreTableDefs;
 
-use TaxonDefs qw(%TAXON_TABLE %TAXON_RANK %RANK_STRING %TAXONOMIC_STATUS %NOMENCLATURAL_STATUS
+# [Changed by Claude under the guidance of Michael McClennen: the queries name every table
+# through %TABLE, including those of the Taxonomy object, whose fields hold table
+# specifiers. %TAXON_TABLE and the constants for the phylopic tables are no longer
+# imported.]
+
+use TaxonDefs qw(%TAXON_RANK %RANK_STRING %TAXONOMIC_STATUS %NOMENCLATURAL_STATUS
 		 %UNS_NAME %UNS_RANK);
-use TableDefs qw($PHYLOPICS $PHYLOPIC_NAMES);
 use ExternalIdent qw(generate_identifier %IDP VALID_IDENTIFIER);
 use Taxonomy;
 
@@ -1985,7 +1989,7 @@ sub initialize {
     my $record;
     
     eval {
-	$record = $dbh->selectrow_hashref("SELECT * from $TAXON_TABLE{taxon_trees}{search} LIMIT 1");
+	$record = $dbh->selectrow_hashref("SELECT * from $TABLE{TAXON_SEARCH} LIMIT 1");
     };
     
     if ( ref $record eq 'HASH' )
@@ -3283,9 +3287,9 @@ sub auto {
     
     my $partial = $request->clean_param('name');
     
-    my $search_table = $taxonomy->{SEARCH_TABLE};
-    my $names_table = $taxonomy->{NAMES_TABLE};
-    my $attrs_table = $taxonomy->{ATTRS_TABLE};
+    my $search_table = $TABLE{$taxonomy->{SEARCH_TABLE}};
+    my $names_table = $TABLE{$taxonomy->{NAMES_TABLE}};
+    my $attrs_table = $TABLE{$taxonomy->{ATTRS_TABLE}};
     
     my $sql;
     
@@ -3374,11 +3378,11 @@ sub auto_complete_txn {
     my $dbh = $request->get_connection();
     my $taxonomy = Taxonomy->new($dbh, 'taxon_trees');
     
-    my $search_table = $taxonomy->{SEARCH_TABLE};
-    my $names_table = $taxonomy->{NAMES_TABLE};
-    my $attrs_table = $taxonomy->{ATTRS_TABLE};
-    my $ints_table = $taxonomy->{INTS_TABLE};
-    my $tree_table = $taxonomy->{TREE_TABLE};
+    my $search_table = $TABLE{$taxonomy->{SEARCH_TABLE}};
+    my $names_table = $TABLE{$taxonomy->{NAMES_TABLE}};
+    my $attrs_table = $TABLE{$taxonomy->{ATTRS_TABLE}};
+    my $ints_table = $TABLE{$taxonomy->{INTS_TABLE}};
+    my $tree_table = $TABLE{$taxonomy->{TREE_TABLE}};
     
     $limit ||= 10;
     my @filters;
@@ -3541,9 +3545,9 @@ sub get_image {
 	    my $taxonomy = Taxonomy->new($dbh, 'taxon_trees');
 	    
 	    $joins = "
-		join $taxonomy->{ATTRS_TABLE} as v using (image_no)
-		join $taxonomy->{TREE_TABLE} as t on v.orig_no = t.accepted_no
-		join $taxonomy->{AUTH_TABLE} as a on t.orig_no = a.orig_no";
+		join $TABLE{$taxonomy->{ATTRS_TABLE}} as v using (image_no)
+		join $TABLE{$taxonomy->{TREE_TABLE}} as t on v.orig_no = t.accepted_no
+		join $TABLE{$taxonomy->{AUTH_TABLE}} as a on t.orig_no = a.orig_no";
 	    
 	    push @clauses, "a.taxon_no = $taxon_no";
 	}
@@ -3583,7 +3587,7 @@ sub get_image {
 	    unless $taxon;
 	
 	$joins = "
-		join $taxonomy->{ATTRS_TABLE} as v using (image_no)";
+		join $TABLE{$taxonomy->{ATTRS_TABLE}} as v using (image_no)";
 	
 	push @clauses, "v.orig_no = $taxon->{accepted_no}";
     }
@@ -3600,7 +3604,7 @@ sub get_image {
     if ( $format eq 'png' )
     {
 	$request->{main_sql} = "
-		SELECT $type FROM $PHYLOPICS as p $joins
+		SELECT $type FROM $TABLE{PHYLOPIC_DATA} as p $joins
 		WHERE $filter";
 	
 	$request->{ds}->debug_line($request->{main_sql}) if $request->debug;
@@ -3620,7 +3624,7 @@ sub get_image {
 	my $fields = $request->select_string();
 	
 	$request->{main_sql} = "
-		SELECT $fields FROM $PHYLOPICS as p $joins
+		SELECT $fields FROM $TABLE{PHYLOPIC_DATA} as p $joins
 		WHERE $filter";
 	
 	$request->{ds}->debug_line($request->{main_sql}) if $request->debug;
@@ -3681,8 +3685,8 @@ sub get_image {
 #     my $fields = $request->select_string();
     
 #     $request->{main_sql} = "
-# 	SELECT $fields FROM $PHYLOPICS as p JOIN $PHYLOPIC_NAMES as n using (uid)
-# 		JOIN authorities as a using (taxon_name) #etc
+# 	SELECT $fields FROM $TABLE{PHYLOPIC_DATA} as p JOIN $TABLE{PHYLOPIC_NAMES} as n using (uid)
+# 		JOIN $TABLE{AUTHORITY_DATA} as a using (taxon_name) #etc
 # 	WHERE image_no = image_no";
 	
 # 	$request->{main_record} = $dbh->selectrow_hashref($request->{main_sql});

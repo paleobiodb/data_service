@@ -10,7 +10,12 @@ package PB2::ConfigData;
 
 use strict;
 
-use TableDefs qw(%TABLE $COLL_BINS $COLL_LITH);
+# [Changed by Claude under the guidance of Michael McClennen: the queries name every table
+# through %TABLE, rather than directly or through constants such as $COLL_MATRIX, which
+# in test mode named the real tables instead of the test tables. The constants are no
+# longer imported.]
+
+use TableDefs qw(%TABLE);
 use CoreTableDefs;
 use TaxonDefs qw(%TAXON_RANK %RANK_STRING);
 
@@ -342,15 +347,20 @@ sub initialize {
     # Now gather the information that will be reported by this module.  It
     # won't change, so for the sake of efficiency we get it once at startup.
     
-    # Get the list of geographical cluster data from the $COLL_BINS table.
+    # Get the list of geographical cluster data from the $TABLE{SUMMARY_BINS} table.
     
     my $dbh = $ds->get_connection;
     
+    # [Changed by Claude under the guidance of Michael McClennen: only the public bins are
+    # counted. The bins that hold only collections that are not public have no
+    # collections for public requests.]
+    
     my $sql = "
 	SELECT b.bin_level as cluster_level, count(*) as count, max(n_colls) as max_colls, max(n_occs) as max_occs, 
-		(SELECT 360.0/n_colls FROM $COLL_BINS as x
+		(SELECT 360.0/n_colls FROM $TABLE{SUMMARY_BINS} as x
 		 WHERE bin_level = b.bin_level and interval_no = 999999) as degrees
-	FROM $COLL_BINS as b where interval_no = 0 GROUP BY bin_level";
+	FROM $TABLE{SUMMARY_BINS} as b where interval_no = 0 and access_level = 0
+	GROUP BY bin_level";
     
     $BINS = $dbh->selectall_arrayref($sql, { Slice => {} });
     
@@ -383,7 +393,7 @@ sub initialize {
     my @lithology_list = $field_type =~ /'(.*?)'/g;
     
     my $lith_types = $dbh->selectall_arrayref("
-	SELECT distinct lithology, lith_type FROM $COLL_LITH", { Slice => { } });
+	SELECT distinct lithology, lith_type FROM $TABLE{COLLECTION_LITHS}", { Slice => { } });
     
     my %lith_type;
     

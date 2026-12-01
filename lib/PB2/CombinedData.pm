@@ -15,8 +15,12 @@ package PB2::CombinedData;
 use HTTP::Validate qw(:validators);
 
 use IntervalBase qw(int_record);
-use TableDefs qw(%TABLE $COLL_MATRIX $COLL_BINS $COLL_LITH $COLL_STRATA $COUNTRY_MAP $PALEOCOORDS
-		 $INTERVAL_DATA $SCALE_MAP $INTERVAL_MAP $INTERVAL_BUFFER $PVL_MATRIX);
+# [Changed by Claude under the guidance of Michael McClennen: the queries name every table
+# through %TABLE, rather than directly or through constants such as $COLL_MATRIX, which
+# in test mode named the real tables instead of the test tables. The constants are no
+# longer imported.]
+
+use TableDefs qw(%TABLE);
 use CoreTableDefs;
 use ExternalIdent qw(generate_identifier %IDRE VALID_IDENTIFIER);
 
@@ -536,7 +540,7 @@ sub auto_complete_cou {
     
     # my $dbh = $request->get_connection;
     
-    # my $sql = "SELECT 'cou' as record_id, name, cc as cc_list FROM $COUNTRY_MAP
+    # my $sql = "SELECT 'cou' as record_id, name, cc as cc_list FROM $TABLE{COUNTRY_MAP}
     # 		WHERE name like '%${name}%'";
     
     # my $result = $dbh->selectall_arrayref($sql, { Slice => { } });
@@ -669,20 +673,20 @@ sub list_associated {
 	SELECT collection_no as record_id, 'P' as ref_type, cc.collection_name, cc.collection_aka,
 		cc.reference_no, $cc_field as cc_list, n_occs, c.early_age, c.late_age,
 		ei.interval_name as early_interval, li.interval_name as late_interval
-	FROM collections as cc join $COLL_MATRIX as c using (collection_no)
-		left join $COUNTRY_MAP as cm using (cc)
-		left join $INTERVAL_DATA as ei on ei.interval_no = c.early_int_no
-		left join $INTERVAL_DATA as li on li.interval_no = c.late_int_no
+	FROM $TABLE{COLLECTION_DATA} as cc join $TABLE{COLLECTION_MATRIX} as c using (collection_no)
+		left join $TABLE{COUNTRY_MAP} as cm using (cc)
+		left join $TABLE{INTERVAL_DATA} as ei on ei.interval_no = c.early_int_no
+		left join $TABLE{INTERVAL_DATA} as li on li.interval_no = c.late_int_no
 	WHERE cc.reference_no in ('$ref_list')
 	UNION
 	SELECT collection_no as record_id, 'S' as ref_type, cc.collection_name, cc.collection_aka,
 		sr.reference_no, $cc_field as cc_list, n_occs, c.early_age, c.late_age,
 		ei.interval_name as early_interval, li.interval_name as late_interval
-	FROM collections as cc join $COLL_MATRIX as c using (collection_no)
-		join secondary_refs as sr using (collection_no)
-		left join $COUNTRY_MAP as cm using (cc)
-		left join $INTERVAL_DATA as ei on ei.interval_no = c.early_int_no
-		left join $INTERVAL_DATA as li on li.interval_no = c.late_int_no
+	FROM $TABLE{COLLECTION_DATA} as cc join $TABLE{COLLECTION_MATRIX} as c using (collection_no)
+		join $TABLE{COLLECTION_REFS} as sr using (collection_no)
+		left join $TABLE{COUNTRY_MAP} as cm using (cc)
+		left join $TABLE{INTERVAL_DATA} as ei on ei.interval_no = c.early_int_no
+		left join $TABLE{INTERVAL_DATA} as li on li.interval_no = c.late_int_no
 	WHERE sr.reference_no in ('$ref_list') and cc.reference_no not in ('$ref_list')
 	ORDER BY reference_no, record_id";
 	    

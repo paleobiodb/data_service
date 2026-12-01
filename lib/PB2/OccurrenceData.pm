@@ -16,9 +16,12 @@ package PB2::OccurrenceData;
 
 use HTTP::Validate qw(:validators);
 
-use TableDefs qw(%TABLE $COLL_MATRIX $COLL_BINS $COLL_LITH $PVL_MATRIX $PVL_GLOBAL $PVL_COLLS
-		 $BIN_LOC $COUNTRY_MAP $PALEOCOORDS $GEOPLATES $COLL_STRATA
-		 $INTERVAL_DATA $SCALE_MAP $INTERVAL_MAP $INTERVAL_BUFFER $DIV_GLOBAL $DIV_MATRIX);
+# [Changed by Claude under the guidance of Michael McClennen: the queries name every table
+# through %TABLE, rather than directly or through constants such as $COLL_MATRIX, which
+# in test mode named the real tables instead of the test tables. The constants are no
+# longer imported.]
+
+use TableDefs qw(%TABLE);
 use IntervalBase qw(INTL_SCALE BIN_SCALE int_defined);
 use OccurrenceBase qw(parseIdentifiedName);
 use ExternalIdent qw(generate_identifier %IDP VALID_IDENTIFIER);
@@ -1563,7 +1566,7 @@ sub get_occ {
     
     $request->{main_sql} = "
 	SELECT $fields, if($access_filter, 1, 0) as access_ok
-	FROM $TABLE{OCCURRENCE_MATRIX} as o STRAIGHT_JOIN $COLL_MATRIX as c on o.collection_no = c.collection_no
+	FROM $TABLE{OCCURRENCE_MATRIX} as o STRAIGHT_JOIN $TABLE{COLLECTION_MATRIX} as c on o.collection_no = c.collection_no
 		$join_list
         WHERE $specifier
 	GROUP BY o.occurrence_no";
@@ -2135,7 +2138,7 @@ sub diversity {
     
     $request->{main_sql} = "
 	SELECT $fields
-	FROM $TABLE{OCCURRENCE_MATRIX} as o STRAIGHT_JOIN $COLL_MATRIX as c using (collection_no)
+	FROM $TABLE{OCCURRENCE_MATRIX} as o STRAIGHT_JOIN $TABLE{COLLECTION_MATRIX} as c using (collection_no)
 		$join_list
         WHERE $filter_string
 	GROUP BY $group_expr";
@@ -2177,8 +2180,8 @@ sub quickdiv {
     my $tables = {};
     
     my $taxonomy = ($request->{my_taxonomy} ||= Taxonomy->new($dbh, 'taxon_trees'));
-    my $TREE_TABLE = $taxonomy->{TREE_TABLE};
-    my $INTS_TABLE = $taxonomy->{INTS_TABLE};
+    my $TREE_TABLE = $TABLE{$taxonomy->{TREE_TABLE}};
+    my $INTS_TABLE = $TABLE{$taxonomy->{INTS_TABLE}};
     
     my ($sql, $result);
     
@@ -2256,7 +2259,7 @@ sub quickdiv {
     # if ( @interval_nos )
     # {
     # 	my $no = $interval_no + 0;
-    # 	my $sql = "SELECT early_age, late_age FROM interval_data WHERE interval_no = $no";
+    # 	my $sql = "SELECT early_age, late_age FROM $TABLE{INTERVAL_DATA} WHERE interval_no = $no";
 	
     # 	my ($max_ma, $min_ma) = $dbh->selectrow_array($sql);
 	
@@ -2268,13 +2271,13 @@ sub quickdiv {
     # 	}
 	
     # 	$age_clause = "and i.early_age <= $max_ma and i.late_age >= $min_ma";
-    # 	$age_join = "join interval_data as i using (interval_no)";
+    # 	$age_join = "join $TABLE{INTERVAL_DATA} as i using (interval_no)";
     # }
     
     # elsif ( $interval_name )
     # {
     # 	my $name = $dbh->quote($interval_name);
-    # 	my $sql = "SELECT early_age, late_age FROM interval_data WHERE interval_name like $name";
+    # 	my $sql = "SELECT early_age, late_age FROM $TABLE{INTERVAL_DATA} WHERE interval_name like $name";
 	
     # 	my ($max_ma, $min_ma) = $dbh->selectrow_array($sql);
 	
@@ -2286,7 +2289,7 @@ sub quickdiv {
     # 	}
 	
     # 	$age_clause = "and i.early_age <= $max_ma and i.late_age >= $min_ma";
-    # 	$age_join = "join interval_data as i using (interval_no)";
+    # 	$age_join = "join $TABLE{INTERVAL_DATA} as i using (interval_no)";
     # }
     
     # elsif ( $min_ma || $max_ma )
@@ -2296,7 +2299,7 @@ sub quickdiv {
 	
     # 	$age_clause .= "and i.early_age <= $max_ma " if $max_ma > 0;
     # 	$age_clause .= "and i.late_age >= $min_ma" if $min_ma > 0;
-    # 	$age_join = "join interval_data as i using (interval_no)";
+    # 	$age_join = "join $TABLE{INTERVAL_DATA} as i using (interval_no)";
     # }
     
     # If the 'strict' parameter was given, make sure we haven't generated any
@@ -2314,12 +2317,12 @@ sub quickdiv {
     
     my $filter_expr = join(' and ', @filters);
     
-    my $main_table = $tables->{use_global} ? $DIV_GLOBAL : $DIV_MATRIX;
+    my $main_table = $tables->{use_global} ? $TABLE{DIVERSITY_GLOBAL} : $TABLE{DIVERSITY_MATRIX};
     my $other_joins = $request->generateQuickDivJoins('d', $tables, $taxonomy);
     
     unless ( $tables->{use_global} )
     {
-	$other_joins = "JOIN $COLL_BINS as s using (bin_id, interval_no)\n$other_joins";
+	$other_joins = "JOIN $TABLE{SUMMARY_BINS} as s using (bin_id, interval_no)\n$other_joins";
     }
     
     if ( $count_what eq 'genera' || $count_what eq 'genera_plus' || $count_what eq 'genus' ||
@@ -2327,7 +2330,7 @@ sub quickdiv {
     {
 	$sql = "SELECT d.interval_no, count(distinct d.genus_no) as sampled_in_bin,
 		    sum(d.n_occs) as n_occs, i.interval_name, i.early_age, i.late_age
-		FROM $main_table as d JOIN $SCALE_MAP as sm using (interval_no)
+		FROM $main_table as d JOIN $TABLE{SCALE_MAP} as sm using (interval_no)
 			$other_joins
 		WHERE $filter_expr and d.genus_no <> 0
 		GROUP BY interval_no ORDER BY sm.sequence";
@@ -2339,7 +2342,7 @@ sub quickdiv {
     {
 	$sql = "SELECT d.interval_no, count(distinct ph.family_no) as sampled_in_bin, 
 		    sum(d.n_occs) as n_occs, i.interval_name, i.early_age, i.late_age
-		FROM $main_table as d JOIN $SCALE_MAP as sm using (interval_no)
+		FROM $main_table as d JOIN $TABLE{SCALE_MAP} as sm using (interval_no)
 			JOIN $INTS_TABLE as ph using (ints_no)
 			$other_joins
 		WHERE $filter_expr and ph.family_no <> 0
@@ -2350,7 +2353,7 @@ sub quickdiv {
     {
 	$sql = "SELECT d.interval_no, count(distinct ph.order_no) as sampled_in_bin, 
 		    sum(d.n_occs) as n_occs, i.interval_name, i.early_age, i.late_age
-		FROM $main_table as d JOIN $SCALE_MAP as sm using (interval_no)
+		FROM $main_table as d JOIN $TABLE{SCALE_MAP} as sm using (interval_no)
 			JOIN $INTS_TABLE as ph using (ints_no)
 			$other_joins
 		WHERE $filter_expr and ph.order_no <> 0
@@ -2616,7 +2619,7 @@ sub list_occs_taxa {
     
     $request->{main_sql} = "
 	SELECT $fields
-	FROM $TABLE{OCCURRENCE_MATRIX} as o STRAIGHT_JOIN $COLL_MATRIX as c on o.collection_no = c.collection_no
+	FROM $TABLE{OCCURRENCE_MATRIX} as o STRAIGHT_JOIN $TABLE{COLLECTION_MATRIX} as c on o.collection_no = c.collection_no
 		$join_list
         WHERE $filter_string
 	GROUP BY $group_expr";
@@ -2743,7 +2746,7 @@ sub prevalence {
     
 	$request->{main_sql} = "
 	SELECT $fields
-	FROM $TABLE{OCCURRENCE_MATRIX} as o STRAIGHT_JOIN $COLL_MATRIX as c on o.collection_no = c.collection_no
+	FROM $TABLE{OCCURRENCE_MATRIX} as o STRAIGHT_JOIN $TABLE{COLLECTION_MATRIX} as c on o.collection_no = c.collection_no
 		$join_list
         WHERE $filter_string
 	GROUP BY ph.phylum_no, ph.class_no, ph.order_no
@@ -2796,12 +2799,12 @@ sub prevalence {
 	
 	my $join_list = $request->PB2::CollectionData::generateJoinList('c', $tables);
 	
-	$join_list = "JOIN collections as cc using (collection_no)\n$join_list"
+	$join_list = "JOIN $TABLE{COLLECTION_DATA} as cc using (collection_no)\n$join_list"
 	    if $tables->{cc};
 	
 	$request->{main_sql} = "
 	SELECT $fields
-	FROM $PVL_COLLS as p JOIN $COLL_MATRIX as c using (collection_no)
+	FROM $TABLE{PREVALENCE_COLLS} as p JOIN $TABLE{COLLECTION_MATRIX} as c using (collection_no)
 		$join_list
         WHERE $filter_string
 	GROUP BY coalesce(p.order_no, p.class_no, p.phylum_no)
@@ -2834,7 +2837,7 @@ sub prevalence {
 	#     my $quoted = $dbh->quote($interval_name);
 	    
 	#     my $sql = "
-	# 	SELECT interval_no FROM $INTERVAL_DATA
+	# 	SELECT interval_no FROM $TABLE{INTERVAL_DATA}
 	# 	WHERE interval_name like $quoted";
 	    
 	#     ($interval_string) = $dbh->selectrow_array($sql);
@@ -2878,7 +2881,7 @@ sub prevalence {
 	{
 	    $request->{main_sql} = "
 		SELECT $fields
-		FROM $PVL_MATRIX as p JOIN $COLL_BINS as s using (bin_id, interval_no)
+		FROM $TABLE{PREVALENCE_MATRIX} as p JOIN $TABLE{SUMMARY_BINS} as s using (bin_id, interval_no)
 			$join_list
 		WHERE $filter_string
 		GROUP BY coalesce(order_no, class_no, phylum_no)
@@ -2891,7 +2894,7 @@ sub prevalence {
 	    
 	    $request->{main_sql} = "
 		SELECT $fields
-		FROM $PVL_GLOBAL as p
+		FROM $TABLE{PREVALENCE_GLOBAL} as p
 			$join_list
 		WHERE $filter_string
 		GROUP BY coalesce(order_no, class_no, phylum_no)
@@ -2944,7 +2947,7 @@ sub prevalence {
 	
     # 	$request->{main_sql} = "
     # 		SELECT $fields
-    # 		FROM $PVL_MATRIX as p JOIN $COLL_BINS as s using (bin_id, interval_no)
+    # 		FROM $TABLE{PREVALENCE_MATRIX} as p JOIN $TABLE{SUMMARY_BINS} as s using (bin_id, interval_no)
     # 		WHERE $filter_string
     # 		GROUP BY orig_no
     # 		ORDER BY n_occs desc LIMIT $raw_limit";
@@ -3091,7 +3094,7 @@ sub list_occs_associated {
 	
 	$sql = "INSERT IGNORE INTO occ_list
 		SELECT o.occurrence_no, o.taxon_no, o.orig_no FROM $TABLE{OCCURRENCE_MATRIX} as o
-			STRAIGHT_JOIN $COLL_MATRIX as c using (collection_no)
+			STRAIGHT_JOIN $TABLE{COLLECTION_MATRIX} as c using (collection_no)
 			$inner_join_list
 		WHERE $filter_string";
 	
@@ -3236,7 +3239,7 @@ sub list_occs_associated {
 	    $sql = "INSERT IGNORE INTO ref_collect
 		SELECT o.reference_no, 'O' as ref_type, o.taxon_no, o.occurrence_no, 
 			null as specimen_no, null as collection_no
-		FROM $TABLE{OCCURRENCE_MATRIX} as o STRAIGHT_JOIN $COLL_MATRIX as c using (collection_no)
+		FROM $TABLE{OCCURRENCE_MATRIX} as o STRAIGHT_JOIN $TABLE{COLLECTION_MATRIX} as c using (collection_no)
 			$inner_join_list
 		WHERE $filter_string";
 	    
@@ -3250,7 +3253,7 @@ sub list_occs_associated {
 	    $sql = "INSERT IGNORE INTO ref_collect
 		SELECT c.reference_no, 'P' as ref_type, null as taxon_no, 
 			null as occurrence_no, null as specimen_no, c.collection_no
-		FROM $TABLE{OCCURRENCE_MATRIX} as o STRAIGHT_JOIN $COLL_MATRIX as c using (collection_no)
+		FROM $TABLE{OCCURRENCE_MATRIX} as o STRAIGHT_JOIN $TABLE{COLLECTION_MATRIX} as c using (collection_no)
 			$inner_join_list
 		WHERE $filter_string";
 	    
@@ -3265,7 +3268,7 @@ sub list_occs_associated {
 		SELECT ss.reference_no, 'S' as ref_type, ss.taxon_no, null as occurrence_no,
 			ss.specimen_no, null as collection_no
 		FROM $TABLE{SPECIMEN_MATRIX} as ss STRAIGHT_JOIN $TABLE{OCCURRENCE_MATRIX} as o using (occurrence_no)
-			STRAIGHT_JOIN $COLL_MATRIX as c using (collection_no)
+			STRAIGHT_JOIN $TABLE{COLLECTION_MATRIX} as c using (collection_no)
 			$inner_join_list
 		WHERE $filter_string";
 	    
@@ -3280,7 +3283,7 @@ sub list_occs_associated {
 			count(distinct specimen_no) as n_refspecs,
 			count(distinct collection_no) as n_refcolls
 		FROM ref_collect as base
-			LEFT JOIN refs as r using (reference_no)
+			LEFT JOIN $TABLE{REFERENCE_DATA} as r using (reference_no)
 			$outer_join_list
 		GROUP BY base.reference_no ORDER BY $order $limit";
 	
@@ -3372,8 +3375,8 @@ sub list_occs_strata {
     
     $request->{main_sql} = "
 	SELECT $calc $fields
-	FROM $TABLE{OCCURRENCE_MATRIX} as o STRAIGHT_JOIN $COLL_MATRIX as c using (collection_no)
-		JOIN $COLL_STRATA as cs using (collection_no)
+	FROM $TABLE{OCCURRENCE_MATRIX} as o STRAIGHT_JOIN $TABLE{COLLECTION_MATRIX} as c using (collection_no)
+		JOIN $TABLE{COLLECTION_STRATA} as cs using (collection_no)
 		$join_list
         WHERE $filter_string
 	GROUP BY cs.grp, cs.formation, cs.member
@@ -4037,7 +4040,7 @@ sub generateQuickDivFilters {
     }
     
     # At this point, if no geographic parameters have been specified then we
-    # indicate to use the $DIV_GLOBAL table instead of $DIV_MATRIX.
+    # indicate to use the $TABLE{DIVERSITY_GLOBAL} table instead of $TABLE{DIVERSITY_MATRIX}.
     
     $tables_ref->{use_global} = 1 unless @filters;
     
@@ -4186,78 +4189,78 @@ sub generateJoinList {
     
     my $t = $tables->{tv} ? 'tv' : 't';
     
-    $join_list .= "STRAIGHT_JOIN collections as cc on c.collection_no = cc.collection_no\n"
+    $join_list .= "STRAIGHT_JOIN $TABLE{COLLECTION_DATA} as cc on c.collection_no = cc.collection_no\n"
 	if $tables->{cc};
     $join_list .= "STRAIGHT_JOIN $TABLE{OCCURRENCE_DATA} as oc on o.occurrence_no = oc.occurrence_no\n"
 	if $tables->{oc};
-    $join_list .= "JOIN coll_strata as cs on cs.collection_no = c.collection_no\n"
+    $join_list .= "JOIN $TABLE{COLLECTION_STRATA} as cs on cs.collection_no = c.collection_no\n"
 	if $tables->{cs};
-    $join_list .= "JOIN authorities as at on at.taxon_no = o.taxon_no\n"
+    $join_list .= "JOIN $TABLE{AUTHORITY_DATA} as at on at.taxon_no = o.taxon_no\n"
 	if $tables->{at};
     
     if ( $tables->{lump} )
     {
 	delete $tables->{pl};
-	$join_list .= "LEFT JOIN taxon_lower as pl on pl.orig_no = o.orig_no\n";
+	$join_list .= "LEFT JOIN $TABLE{TAXON_LOWER} as pl on pl.orig_no = o.orig_no\n";
 	
 	if ( $tables->{lump} eq 'subgenus' )	{
-	    $join_list .= "LEFT JOIN taxon_trees as t on t.orig_no = coalesce(pl.subgenus_no, pl.genus_no)\n";
+	    $join_list .= "LEFT JOIN $TABLE{TAXON_TREES} as t on t.orig_no = coalesce(pl.subgenus_no, pl.genus_no)\n";
 	} else {
-	    $join_list .= "LEFT JOIN taxon_trees as t on t.orig_no = pl.genus_no\n";
+	    $join_list .= "LEFT JOIN $TABLE{TAXON_TREES} as t on t.orig_no = pl.genus_no\n";
 	}
     }
 
     elsif ( $tables->{t_lft} )
     {
-	$join_list .= "LEFT JOIN taxon_trees as t use index (lft) on t.orig_no = o.orig_no\n"
+	$join_list .= "LEFT JOIN $TABLE{TAXON_TREES} as t use index (lft) on t.orig_no = o.orig_no\n"
 	    if $tables->{t};
     }
     
     else
     {
-	$join_list .= "LEFT JOIN taxon_trees as t on t.orig_no = o.orig_no\n"
+	$join_list .= "LEFT JOIN $TABLE{TAXON_TREES} as t on t.orig_no = o.orig_no\n"
 	    if $tables->{t};
     }
     
-    $join_list .= "LEFT JOIN taxon_trees as tv on tv.orig_no = t.accepted_no\n"
+    $join_list .= "LEFT JOIN $TABLE{TAXON_TREES} as tv on tv.orig_no = t.accepted_no\n"
 	if $tables->{tv} || $tables->{e};
-    $join_list .= "LEFT JOIN taxon_lower as pl on pl.orig_no = $t.orig_no\n"
+    $join_list .= "LEFT JOIN $TABLE{TAXON_LOWER} as pl on pl.orig_no = $t.orig_no\n"
 	if $tables->{pl};
-    $join_list .= "LEFT JOIN taxon_ints as ph on ph.ints_no = $t.ints_no\n"
+    $join_list .= "LEFT JOIN $TABLE{TAXON_INTS} as ph on ph.ints_no = $t.ints_no\n"
 	if $tables->{ph};
-    $join_list .= "LEFT JOIN taxon_attrs as v on v.orig_no = $t.orig_no\n"
+    $join_list .= "LEFT JOIN $TABLE{TAXON_ATTRS} as v on v.orig_no = $t.orig_no\n"
 	if $tables->{v};
-    $join_list .= "LEFT JOIN taxon_names as nm on nm.taxon_no = o.taxon_no\n"
+    $join_list .= "LEFT JOIN $TABLE{TAXON_NAMES} as nm on nm.taxon_no = o.taxon_no\n"
 	if $tables->{nm};
-    $join_list .= "LEFT JOIN taxon_names as ns on ns.taxon_no = t.spelling_no\n"
+    $join_list .= "LEFT JOIN $TABLE{TAXON_NAMES} as ns on ns.taxon_no = t.spelling_no\n"
 	if $tables->{nm} && $tables->{t};
-    $join_list .= "LEFT JOIN authorities as a on a.taxon_no = t.orig_no\n"
+    $join_list .= "LEFT JOIN $TABLE{AUTHORITY_DATA} as a on a.taxon_no = t.orig_no\n"
 	if $tables->{a} && $tables->{t};
     
-    $join_list .= "LEFT JOIN refs as r on r.reference_no = o.reference_no\n" 
+    $join_list .= "LEFT JOIN $TABLE{REFERENCE_DATA} as r on r.reference_no = o.reference_no\n" 
 	if $tables->{r};
-    $join_list .= "LEFT JOIN person as ppa on ppa.person_no = c.authorizer_no\n"
+    $join_list .= "LEFT JOIN $TABLE{PERSON_DATA} as ppa on ppa.person_no = c.authorizer_no\n"
 	if $tables->{ppa};
-    $join_list .= "LEFT JOIN person as ppe on ppe.person_no = c.enterer_no\n"
+    $join_list .= "LEFT JOIN $TABLE{PERSON_DATA} as ppe on ppe.person_no = c.enterer_no\n"
 	if $tables->{ppe};
-    $join_list .= "LEFT JOIN person as ppm on ppm.person_no = c.modifier_no\n"
+    $join_list .= "LEFT JOIN $TABLE{PERSON_DATA} as ppm on ppm.person_no = c.modifier_no\n"
 	if $tables->{ppm};
-    $join_list .= "LEFT JOIN $INTERVAL_MAP as im on im.early_age = $mt.early_age and im.late_age = $mt.late_age and scale_no = 1\n"
+    $join_list .= "LEFT JOIN $TABLE{INTERVAL_MAP} as im on im.early_age = $mt.early_age and im.late_age = $mt.late_age and scale_no = 1\n"
 	if $tables->{im};
     
-    $join_list .= "LEFT JOIN $INTERVAL_DATA as ei on ei.interval_no = c.early_int_no\n"
+    $join_list .= "LEFT JOIN $TABLE{INTERVAL_DATA} as ei on ei.interval_no = c.early_int_no\n"
 	if $tables->{ei};
-    $join_list .= "LEFT JOIN $INTERVAL_DATA as li on li.interval_no = c.late_int_no\n"
+    $join_list .= "LEFT JOIN $TABLE{INTERVAL_DATA} as li on li.interval_no = c.late_int_no\n"
 	if $tables->{li};
-    $join_list .= "LEFT JOIN $COUNTRY_MAP as ccmap on ccmap.cc = c.cc\n"
+    $join_list .= "LEFT JOIN $TABLE{COUNTRY_MAP} as ccmap on ccmap.cc = c.cc\n"
 	if $tables->{ccmap};
     
-    $join_list .= "\t\tLEFT JOIN taxon_ecotaph as e on e.orig_no = tv.orig_no\n"
+    $join_list .= "\t\tLEFT JOIN $TABLE{TAXON_ECOTAPH} as e on e.orig_no = tv.orig_no\n"
 	if $tables->{e};
-    $join_list .= "\t\tLEFT JOIN taxon_etbasis as etb on etb.orig_no = tv.orig_no\n"
+    $join_list .= "\t\tLEFT JOIN $TABLE{TAXON_ETBASIS} as etb on etb.orig_no = tv.orig_no\n"
 	if $tables->{etb};
     
-    $join_list .= "LEFT JOIN $COLL_LITH as cl on cl.collection_no = c.collection_no\n"
+    $join_list .= "LEFT JOIN $TABLE{COLLECTION_LITHS} as cl on cl.collection_no = c.collection_no\n"
 	if $tables->{cl};
 
     $join_list .= "LEFT JOIN (SELECT occurrence_no, count(*) as n_specs FROM $TABLE{SPECIMEN_DATA} group by occurrence_no) as sc on sc.occurrence_no = o.occurrence_no\n" if $tables->{sc};
@@ -4313,16 +4316,16 @@ sub generateQuickDivJoins {
     
     # Create the necessary join expressions.
     
-    $join_list .= "JOIN interval_data as i using (interval_no)\n"
+    $join_list .= "JOIN $TABLE{INTERVAL_DATA} as i using (interval_no)\n"
 	if $tables->{i};
     
-    $join_list .= "JOIN bin_loc as bl using (bin_id)\n"
+    $join_list .= "JOIN $TABLE{SUMMARY_LOC} as bl using (bin_id)\n"
 	if $tables->{bl};
     
-    $join_list .= "JOIN taxon_trees as t on t.orig_no = $mt.ints_no\n"
+    $join_list .= "JOIN $TABLE{TAXON_TREES} as t on t.orig_no = $mt.ints_no\n"
 	if $tables->{t} && $mt ne 'p';
     
-    $join_list .= "JOIN taxon_trees as t on t.orig_no = coalesce(p.order_no, p.class_no, p.phylum_no)\n"
+    $join_list .= "JOIN $TABLE{TAXON_TREES} as t on t.orig_no = coalesce(p.order_no, p.class_no, p.phylum_no)\n"
 	if $tables->{t} && $mt eq 'p';
     
     return $join_list;
@@ -4936,7 +4939,7 @@ sub process_occs_for_display {
     
     my $dbh = $request->{dbh};
 
-    my $sql = "SELECT orig_no, name, lft FROM taxon_trees WHERE orig_no in ('$taxon_string')";
+    my $sql = "SELECT orig_no, name, lft FROM $TABLE{TAXON_TREES} WHERE orig_no in ('$taxon_string')";
 
     $request->{ds}->debug_line("$sql\n\n") if $request->debug;
     

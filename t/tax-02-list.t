@@ -14,6 +14,8 @@ use Test::Deep;
 
 use CoreFunction qw(connectDB configData);
 use Taxonomy;
+use TableDefs qw(%TABLE);	# [Added by Claude under the guidance of Michael McClennen:
+				# the Taxonomy object holds table specifiers]
 
 use Data::Dumper;
 
@@ -58,9 +60,9 @@ my $TAXON1 = {
 
 bless $TAXON1, 'Taxon';
 
-my $TREE_TABLE = $taxonomy->{TREE_TABLE};
-my $ATTRS_TABLE = $taxonomy->{ATTRS_TABLE};
-my $COUNTS_TABLE = $taxonomy->{COUNTS_TABLE};
+my $TREE_TABLE = $TABLE{$taxonomy->{TREE_TABLE}};
+my $ATTRS_TABLE = $TABLE{$taxonomy->{ATTRS_TABLE}};
+my $COUNTS_TABLE = $TABLE{$taxonomy->{COUNTS_TABLE}};
 
 my $sql1 = "SELECT lft, rgt, n_occs, taxon_size as size, extant_size, phylum_count,
 		class_count, order_count, family_count, genus_count, species_count

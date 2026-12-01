@@ -14,9 +14,12 @@ package PB2::SpecimenData;
 
 use HTTP::Validate qw(:validators);
 
-use TableDefs qw(%TABLE $COLL_BINS
-		 $BIN_LOC $COUNTRY_MAP $PALEOCOORDS $GEOPLATES $COLL_STRATA $SPECELT_MAP $COLL_LITH
-		 $SCALE_MAP $INTERVAL_MAP $INTERVAL_BUFFER $DIV_GLOBAL $DIV_MATRIX);
+# [Changed by Claude under the guidance of Michael McClennen: the queries name every table
+# through %TABLE, rather than directly or through constants such as $COLL_MATRIX, which
+# in test mode named the real tables instead of the test tables. The constants are no
+# longer imported.]
+
+use TableDefs qw(%TABLE);
 
 use Taxonomy;
 use ExternalIdent qw(generate_identifier %IDP VALID_IDENTIFIER);
@@ -1469,7 +1472,7 @@ sub list_specimens_associated {
 			count(distinct specimen_no) as n_refspecs,
 			count(distinct collection_no) as n_refcolls
 		FROM ref_collect as base
-			LEFT JOIN refs as r using (reference_no)
+			LEFT JOIN $TABLE{REFERENCE_DATA} as r using (reference_no)
 			$outer_join_list
 		WHERE $ref_filter_string
 		GROUP BY base.reference_no ORDER BY $order $limit";
@@ -1714,7 +1717,7 @@ sub list_measurements {
     
 #     $request->{main_sql} = "
 # 	SELECT $calc $fields
-# 	FROM $TABLE{SPECELT_DATA} as elt left join taxon_trees as t using (orig_no)
+# 	FROM $TABLE{SPECELT_DATA} as elt left join $TABLE{TAXON_TREES} as t using (orig_no)
 # 	WHERE $filter_string $limit";
     
 #     print STDERR "$request->{main_sql}\n\n" if $request->debug;
@@ -1787,49 +1790,49 @@ sub generateJoinList {
 	if $tables->{cc};
     $join_list .= "LEFT JOIN $TABLE{OCCURRENCE_DATA} as oc on o.occurrence_no = oc.occurrence_no\n"
 	if $tables->{oc};
-    $join_list .= "LEFT JOIN coll_strata as cs on cs.collection_no = c.collection_no\n"
+    $join_list .= "LEFT JOIN $TABLE{COLLECTION_STRATA} as cs on cs.collection_no = c.collection_no\n"
 	if $tables->{cs};
     
-    $join_list .= "LEFT JOIN taxon_trees as t on t.orig_no = ss.orig_no\n"
+    $join_list .= "LEFT JOIN $TABLE{TAXON_TREES} as t on t.orig_no = ss.orig_no\n"
 	if $tables->{t};
     
-    $join_list .= "LEFT JOIN taxon_trees as tv on tv.orig_no = t.accepted_no\n"
+    $join_list .= "LEFT JOIN $TABLE{TAXON_TREES} as tv on tv.orig_no = t.accepted_no\n"
 	if $tables->{tv} || $tables->{e};
-    $join_list .= "LEFT JOIN taxon_lower as pl on pl.orig_no = $t.orig_no\n"
+    $join_list .= "LEFT JOIN $TABLE{TAXON_LOWER} as pl on pl.orig_no = $t.orig_no\n"
 	if $tables->{pl};
-    $join_list .= "LEFT JOIN taxon_ints as ph on ph.ints_no = $t.ints_no\n"
+    $join_list .= "LEFT JOIN $TABLE{TAXON_INTS} as ph on ph.ints_no = $t.ints_no\n"
 	if $tables->{ph};
-    $join_list .= "LEFT JOIN taxon_attrs as v on v.orig_no = $t.orig_no\n"
+    $join_list .= "LEFT JOIN $TABLE{TAXON_ATTRS} as v on v.orig_no = $t.orig_no\n"
 	if $tables->{v};
-    $join_list .= "LEFT JOIN taxon_names as nm on nm.taxon_no = ss.taxon_no\n"
+    $join_list .= "LEFT JOIN $TABLE{TAXON_NAMES} as nm on nm.taxon_no = ss.taxon_no\n"
 	if $tables->{nm};
-    $join_list .= "LEFT JOIN taxon_names as ns on ns.taxon_no = t.spelling_no\n"
+    $join_list .= "LEFT JOIN $TABLE{TAXON_NAMES} as ns on ns.taxon_no = t.spelling_no\n"
 	if $tables->{nm} && $tables->{t};
 
-    $join_list .= "LEFT JOIN refs as r on r.reference_no = ss.reference_no\n" 
+    $join_list .= "LEFT JOIN $TABLE{REFERENCE_DATA} as r on r.reference_no = ss.reference_no\n" 
 	if $tables->{r};
-    $join_list .= "LEFT JOIN person as ppa on ppa.person_no = c.authorizer_no\n"
+    $join_list .= "LEFT JOIN $TABLE{PERSON_DATA} as ppa on ppa.person_no = c.authorizer_no\n"
 	if $tables->{ppa};
-    $join_list .= "LEFT JOIN person as ppe on ppe.person_no = c.enterer_no\n"
+    $join_list .= "LEFT JOIN $TABLE{PERSON_DATA} as ppe on ppe.person_no = c.enterer_no\n"
 	if $tables->{ppe};
-    $join_list .= "LEFT JOIN person as ppm on ppm.person_no = c.modifier_no\n"
+    $join_list .= "LEFT JOIN $TABLE{PERSON_DATA} as ppm on ppm.person_no = c.modifier_no\n"
 	if $tables->{ppm};
-    $join_list .= "LEFT JOIN $INTERVAL_MAP as im on im.early_age = $mt.early_age and im.late_age = $mt.late_age and scale_no = 1\n"
+    $join_list .= "LEFT JOIN $TABLE{INTERVAL_MAP} as im on im.early_age = $mt.early_age and im.late_age = $mt.late_age and scale_no = 1\n"
 	if $tables->{im};
     
     $join_list .= "LEFT JOIN $TABLE{INTERVAL_DATA} as ei on ei.interval_no = c.early_int_no\n"
 	if $tables->{ei};
     $join_list .= "LEFT JOIN $TABLE{INTERVAL_DATA} as li on li.interval_no = c.late_int_no\n"
 	if $tables->{li};
-    $join_list .= "LEFT JOIN $COUNTRY_MAP as ccmap on ccmap.cc = c.cc"
+    $join_list .= "LEFT JOIN $TABLE{COUNTRY_MAP} as ccmap on ccmap.cc = c.cc"
 	if $tables->{ccmap};
     
-    $join_list .= "\t\tLEFT JOIN taxon_ecotaph as e on e.orig_no = tv.orig_no\n"
+    $join_list .= "\t\tLEFT JOIN $TABLE{TAXON_ECOTAPH} as e on e.orig_no = tv.orig_no\n"
 	if $tables->{e};
-    $join_list .= "\t\tLEFT JOIN taxon_etbasis as etb on etb.orig_no = tv.orig_no\n"
+    $join_list .= "\t\tLEFT JOIN $TABLE{TAXON_ETBASIS} as etb on etb.orig_no = tv.orig_no\n"
 	if $tables->{etb};
     
-    $join_list .= "LEFT JOIN $COLL_LITH as cl on cl.collection_no = c.collection_no\n"
+    $join_list .= "LEFT JOIN $TABLE{COLLECTION_LITHS} as cl on cl.collection_no = c.collection_no\n"
 	if $tables->{cl};
     
     $join_list .= "LEFT JOIN $TABLE{COLLECTION_UNITS} as msu on msu.collection_no = c.collection_no\n"
@@ -1883,7 +1886,7 @@ sub list_elements {
 	($taxon) = $taxonomy->list_taxa_simple($taxon_no, { fields => 'SEARCH' });
 	
 	    # $dbh->selectrow_array("
-	    # 	SELECT t.lft FROM taxon_trees as t
+	    # 	SELECT t.lft FROM $TABLE{TAXON_TREES} as t
 	    # 	WHERE t.orig_no = $id");
 	
 	die $request->exception(404, "Not found") unless $taxon;
@@ -1920,7 +1923,7 @@ sub list_elements {
     if ( $taxon )
     {
 	push @filters, "m.specelt_no not in (SELECT specelt_no 
-		FROM $SPECELT_MAP as exc WHERE exc.exclude and $taxon->{lft} between exc.lft and exc.rgt)"
+		FROM $TABLE{SPECELT_MAP} as exc WHERE exc.exclude and $taxon->{lft} between exc.lft and exc.rgt)"
     }
     
     my $filter_string = join(' and ', @filters);
