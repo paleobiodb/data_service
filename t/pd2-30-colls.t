@@ -20,7 +20,7 @@ use strict;
 use feature 'unicode_strings';
 use feature 'fc';
 
-use Test::More tests => 18;
+use Test::More tests => 19;
 
 use lib qw(lib ../lib t);
 
@@ -945,6 +945,59 @@ subtest 'colls/refs' => sub {
     
     all_ok( \@by_author, sub { join(' ', map { $_[0]{$_} // '' } qw(al1 al2 oau)) =~ /Tedford/ },
 	    "ref_author gives the references of that author" );
+};
+
+
+# Check the parameter 'any_ref_id', which selects the collections for which a reference is
+# the primary or a secondary reference. 'ref_id' selects only by the primary reference.
+
+subtest 'any_ref_id' => sub {
+    
+    my @colls = $T->fetch_records("/colls/list.json?base_name=$FAMILY&show=secref", "colls");
+    
+    return unless @colls;
+    
+    # Use the secondary reference cited by the most of these collections.
+    
+    my %count;
+    
+    foreach my $c ( @colls )
+    {
+	$count{$_}++ foreach grep { $_ ne $c->{rid} } @{$c->{rfs} || []};
+    }
+    
+    my ($ref) = sort { $count{$b} <=> $count{$a} } keys %count;
+    
+    ok( $ref, "found a secondary reference" ) || return;
+    
+    my @any = $T->fetch_records("/colls/list.json?base_name=$FAMILY&any_ref_id=$ref", "any_ref_id");
+    my @primary = fetch_any("/colls/list.json?base_name=$FAMILY&ref_id=$ref", "ref_id");
+    
+    same_set_ok( [ record_ids(@any) ],
+		 [ record_ids(grep { $_->{rid} eq $ref || grep { $_ eq $ref } @{$_->{rfs} || []} }
+			      @colls) ],
+		 "any_ref_id selects the collections that cite the reference" );
+    same_set_ok( [ record_ids(@primary) ], [ record_ids(grep { $_->{rid} eq $ref } @colls) ],
+		 "ref_id selects only those for which it is the primary reference" );
+    
+    # A list of references, and the other collection operations.
+    
+    my ($other) = grep { $_ ne $ref } map { $_->{rid} } @colls;
+    my @two = $T->fetch_records("/colls/list.json?base_name=$FAMILY&any_ref_id=$ref,$other",
+				"two references");
+    my @other = $T->fetch_records("/colls/list.json?base_name=$FAMILY&any_ref_id=$other",
+				  "other reference");
+    
+    same_set_ok( [ record_ids(@two) ], [ record_ids(@any, @other) ],
+		 "a list of references selects the collections of each" );
+    
+    my @refs = $T->fetch_records("/colls/refs.json?any_ref_id=$ref&ref_type=all", "colls/refs");
+    
+    ok( grep( { $_->{oid} eq $ref } @refs ), "colls/refs accepts it" );
+    
+    my @bad = fetch_any("/colls/list.json?any_ref_id=abc", "bad value");
+    
+    is( scalar(@bad), 0, "a bad value selects nothing" );
 };
 
 

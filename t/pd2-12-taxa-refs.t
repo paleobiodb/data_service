@@ -657,8 +657,12 @@ subtest 'reference filters' => sub {
     # the field is empty, so that a value and its negation divide the references.
     # [Added by Claude under the guidance of Michael McClennen]
 
+    # [Changed by Claude under the guidance of Michael McClennen: the abbreviation is
+    # 'CSIC', which is in parentheses in some publication titles. 'B' matched only while
+    # an abbreviation could be part of any word between parentheses.]
+    
     foreach my $f ( [ 'ref_title', 'fauna' ], [ 'pub_title', 'Journal' ],
-		    [ 'ref_abbr', 'Carnivora' ], [ 'pub_abbr', 'B' ] )
+		    [ 'ref_abbr', 'Carnivora' ], [ 'pub_abbr', 'CSIC' ] )
     {
 	my ($param, $value) = @$f;
 
