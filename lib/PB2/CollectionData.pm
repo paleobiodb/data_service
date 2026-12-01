@@ -2175,10 +2175,24 @@ sub summary {
     
     my $bin_level = $request->clean_param('level') || 1;
     
+    # [Changed by Claude under the guidance of Michael McClennen: the message gives the
+    # number of levels in the configuration. It said 3, whatever the configuration.]
+    
     if ( $bin_level > $MAX_BIN_LEVEL )
     {
-	die $request->exception(400, "Invalid value for 'level': maximum value is 3");
+	die $request->exception(400, "Invalid value for 'level': " .
+				"maximum value is $MAX_BIN_LEVEL");
     }
+    
+    # Figure out the filter we need for determining access permissions.  We can ignore the extra
+    # fields, since we are not returning records of type 'collection' or 'occurrence'.
+    
+    # [Changed by Claude under the guidance of Michael McClennen: this is done before the
+    # other filters. With 'private', it adds the collection tables, and the filters on the
+    # ages of the collections are only generated if those tables are in the query. The
+    # counts of a summary with 'private' ignored the ages.]
+    
+    my ($access_filter, $access_fields) = $request->generateAccessFilter('s', $tables);
     
     # Construct a list of filter expressions that must be added to the query
     # in order to select the proper result set.
@@ -2188,11 +2202,6 @@ sub summary {
     push @filters, $request->generate_refno_filter('c');
     push @filters, $request->PB2::OccurrenceData::generateOccFilters($tables, 'o');
     push @filters, $request->generate_common_filters( { occs => 'oc', colls => 'cc' }, $tables );
-    
-    # Figure out the filter we need for determining access permissions.  We can ignore the extra
-    # fields, since we are not returning records of type 'collection' or 'occurrence'.
-    
-    my ($access_filter, $access_fields) = $request->generateAccessFilter('s', $tables);
     
     # If the 'strict' parameter was given, make sure we haven't generated any
     # warnings. 
@@ -3225,6 +3234,17 @@ sub generateAccessFilter {
     
     unless ( $request->clean_param('private') || $force_private )
     {
+	# [Added by Claude under the guidance of Michael McClennen: a summary query
+	# ($mt 's') uses the access level of the summary bins unless it needs the
+	# collection matrix anyway. Adding 'c' made colls/summary and occs/geosum count
+	# every collection in each bin, so that 'interval' and the other filters on the
+	# bins were ignored in the counts.]
+	
+	if ( $mt eq 's' && ! $tables_ref->{c} )
+	{
+	    return ("s.access_level = 0", '');
+	}
+	
 	$tables_ref->{c} = 1;
 	return ("c.access_level = 0", '');
     }
@@ -3276,11 +3296,15 @@ sub generateAccessFilter {
 	    $request->add_warning("W_NOT_AUTHENTICATED: you are not logged in, so you have no access to private data");
 	}
 	
+	# [Changed by Claude under the guidance of Michael McClennen: the filter on the
+	# collection record also selects the collections whose release date has passed,
+	# as c.access_level = 0 does.]
+	
 	if ( $tables_ref->{c} ) {
 	    return ("c.access_level = 0", '');
 	} else {
 	    $tables_ref->{cc} = 1;
-	    return ("cc.access_level = 'the public'", '');
+	    return ("(cc.access_level = 'the public' or cc.release_date < now())", '');
 	}
     }
     
@@ -3903,7 +3927,11 @@ sub generateMainFilters {
 		    push @name_filters, "o.subspecies_name like $quoted_subspecies";
 		}
 		
-		elsif ( ! $subspecies_name && ! $all_children )
+		# [Changed by Claude under the guidance of Michael McClennen: a species name
+		# ending in a wildcard also matches subspecies, as it does for taxa/list.
+		# 'Canis %' and 'Canis lupus%' left out every subspecies identification.]
+		
+		elsif ( ! $subspecies_name && ! $all_children && ($species_name // '') !~ /%$/ )
 		{
 		    push @name_filters, "o.subspecies_name in ('subsp.', '')";
 		}
@@ -4142,22 +4170,15 @@ sub generateMainFilters {
     my @ccs = $request->clean_param_list('cc');
     push @ccs, $request->clean_param_list('continent');
     
+    # [Changed by Claude under the guidance of Michael McClennen: a summary also selects
+    # by the country of each collection. It selected the bins that overlap the country,
+    # through the table 'bl', and counted all of the collections in them, so that
+    # cc=FR also counted those in Spain, Switzerland, and so on.]
+    
     if ( @ccs )
     {
-	my $countrytable;
-	
-	if ( $mt eq 's' )
-	{
-	    $tables->{bl} = 1;
-	    $tables->{use_local} = 1;
-	    $countrytable = 'bl';
-	}
-	
-	else
-	{
-	    $countrytable = 'c';
-	    $tables->{c} = 1;
-	}
+	my $countrytable = 'c';
+	$tables->{c} = 1;
 	
 	if ( $ccs[0] eq '_' )
 	{
@@ -4213,12 +4234,12 @@ sub generateMainFilters {
 		
 		if ( any { $_ eq 'EUR' } @cc3 and ! any { $_ eq 'ASI' } @cc3 )
 		{
-		    push @cc_filters, "if($countrytable.cc = 'RU', $mt.lng < 50, 1)";
+		    push @cc_filters, "if($countrytable.cc = 'RU', $countrytable.lng < 50, 1)";
 		}
 		
 		if ( any { $_ eq 'ASI' } @cc3 and ! any { $_ eq 'EUR' } @cc3 )
 		{
-		    push @disjoint_filters, "$countrytable.cc = 'RU' and $mt.lng >= 50";
+		    push @disjoint_filters, "$countrytable.cc = 'RU' and $countrytable.lng >= 50";
 		}
 	    }
 	    
@@ -5006,11 +5027,30 @@ sub generateMainFilters {
     # If this is a summary or prevalence operation, add a clause to select the interval_no
     # in the bin table. If no age bounds were given, select interval_no = 0.
     
+    # [Changed by Claude under the guidance of Michael McClennen: the bins of an interval
+    # hold the collections selected by the rule 'major' for that single interval. For
+    # any other time rule, a range of intervals, or age bounds that are not those of an
+    # interval, the bins covering all time are selected and the collection ages are
+    # filtered below. Otherwise the time rule was ignored, a range counted only its
+    # first interval, and 'max_ma' and 'min_ma' were ignored entirely.]
+    
     if ( $mt eq 's' )
     {
-	my $selected = $early_interval_no || '0';
+	my $single_interval = $early_interval_no &&
+	    ( ! $late_interval_no || $late_interval_no == $early_interval_no );
 	
-	push @filters, "s.interval_no = $selected";
+	if ( ($early_age || $late_age) && ! ( $time_rule eq 'major' && $single_interval ) )
+	{
+	    push @filters, "s.interval_no = 0";
+	    $tables->{c} = 1;
+	}
+	
+	else
+	{
+	    my $selected = $early_interval_no || '0';
+	    
+	    push @filters, "s.interval_no = $selected";
+	}
     }
     
     # if ( ( $op eq 'summary' || $op eq 'prevalence' ) &&
@@ -5605,6 +5645,12 @@ sub selectPaleoModel {
 # 
 # Return the order clause a list of collections, or the empty string if none was selected.
 
+# [Added by Claude under the guidance of Michael McClennen: other names for the terms
+# handled below.]
+
+our (%ORDER_TERM) = ( max_ma => 'earlyage', min_ma => 'lateage', agespread => 'agespan',
+		      geogroup => 'stratgroup' );
+
 sub generate_order_clause {
     
     my ($request, $tables, $options) = @_;
@@ -5631,6 +5677,12 @@ sub generate_order_clause {
 	    $dir = $2;
 	}
 
+	# [Added by Claude under the guidance of Michael McClennen: the values documented
+	# for occurrences and collections are translated to the terms below. 'max_ma',
+	# 'min_ma', 'geogroup', and 'agespread' got a 400 response.]
+	
+	$term = $ORDER_TERM{$term} if $ORDER_TERM{$term};
+	
 	if ( $term eq 'id' )
 	{
 	    $dir ||= 'asc';
@@ -5733,9 +5785,12 @@ sub generate_order_clause {
 	    $tables->{$at} = 1;
 	}
 	
+	# [Changed by Claude under the guidance of Michael McClennen: the default is now
+	# subspecies first, as the documentation says; it was the highest rank first.]
+	
 	elsif ( $term eq 'reso' && $tt )
 	{
-	    $dir ||= 'desc';
+	    $dir ||= 'asc';
 	    push @exprs, "$tt.rank $dir";
 	    $tables->{$tt} = 1;
 	}

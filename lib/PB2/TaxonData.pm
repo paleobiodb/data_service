@@ -4372,7 +4372,11 @@ sub process_difference {
 	    
 	    else
 	    {	    
-		push @reasons, $record->{status};
+		# [Changed by Claude under the guidance of Michael McClennen: occurrence
+		# and specimen records have 'taxon_status' rather than 'status', so they
+		# got no reason, and a junior synonym had no 'difference' at all.]
+		
+		push @reasons, $status;
 	    }
 	}
 	

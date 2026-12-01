@@ -420,9 +420,14 @@ sub initialize {
     $ds->define_block('1.2:occs:attr' =>
 	{ select => ['v.attribution as accepted_attr'], tables => 'v' });
     
+    # [Changed by Claude under the guidance of Michael McClennen: the subspecies name and
+    # its resolution are included. An identification such as 'Canis lupus familiaris'
+    # was shown as 'Canis' and 'lupus' only.]
+    
     $ds->define_block('1.2:occs:ident' =>
 	{ select => ['o.genus_name', 'o.genus_reso',
-		     'o.subgenus_name', 'o.subgenus_reso', 'o.species_name', 'o.species_reso'],
+		     'o.subgenus_name', 'o.subgenus_reso', 'o.species_name', 'o.species_reso',
+		     'o.subspecies_name', 'o.subspecies_reso'],
 	  tables => 'o' },
 	{ output => 'genus_name', com_name => 'idg', pbdb_name => 'primary_name' },
 	    "The taxonomic name (less species) by which this occurrence was identified.",
@@ -436,7 +441,11 @@ sub initialize {
 	{ output => 'species_name', com_name => 'ids' },
 	    "The species name (if any) by which this occurrence was identified",
 	{ output => 'species_reso', com_name => 'rss' },
-	    "The resolution of the species name, i.e. C<cf.> or C<n. sp.>");
+	    "The resolution of the species name, i.e. C<cf.> or C<n. sp.>",
+	{ output => 'subspecies_name', com_name => 'idss' },
+	    "The subspecies name (if any) by which this occurrence was identified",
+	{ output => 'subspecies_reso', com_name => 'rsss' },
+	    "The resolution of the subspecies name, i.e. C<cf.> or C<n. ssp.>");
     
     $ds->define_block('1.2:occs:class' =>
 	{ select => ['ph.family', 'ph.family_no', 'ph.order', 'ph.order_no',
@@ -1878,6 +1887,17 @@ sub list_occs_display {
     
     my ($access_filter) = $request->generateAccessFilter('cc', $tables);
     
+    # [Added by Claude under the guidance of Michael McClennen: for public requests the
+    # access filter is on coll_matrix, which this query does not join, so every request
+    # got a 500 "Unknown column 'c.access_level'". The same rule that sets
+    # c.access_level is applied to the collection record instead, so that collections
+    # entered since the last rebuild of coll_matrix are shown too.]
+    
+    if ( $access_filter eq 'c.access_level = 0' )
+    {
+	$access_filter = "(cc.access_level = 'the public' or cc.release_date < now())";
+    }
+    
     push @filters, $access_filter;
         
     my $filter_string = join(' and ', @filters);
@@ -2750,7 +2770,12 @@ sub prevalence {
 	@filters = $request->generateMainFilters('prevalence', 'c', $tables);
 	push @filters, $request->generate_common_filters( { colls => 'cc' }, $tables );
 	
-	my $fields = "p.phylum_no, p.class_no, p.order_no, count(*) as n_occs";
+	# [Changed by Claude under the guidance of Michael McClennen: each row of the
+	# collection prevalence table holds the number of occurrences of one group in one
+	# collection, so they are added up. They were counted, which gave the number of
+	# collections instead.]
+	
+	my $fields = "p.phylum_no, p.class_no, p.order_no, sum(p.n_occs) as n_occs";
 	
 	# $tables->{t} = 1;
 	# $tables->{ph} = 1;
