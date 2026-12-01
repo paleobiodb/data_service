@@ -965,6 +965,9 @@ sub get_specimen {
     my ($join_list) = $request->generateJoinList('c', $request->tables_hash);
     
     # Generate the main query.
+    # [Changed by Claude under the guidance of Michael McClennen: access is decided only
+    # by the access filter, below. The query also required a public collection, so that a
+    # specimen that is not public got a 404 response even with a login that can see it.]
     
     $request->{main_sql} = "
 	SELECT $fields, if($access_filter, 1, 0) as access_ok
@@ -973,7 +976,7 @@ sub get_specimen {
 		LEFT JOIN $TABLE{COLLECTION_MATRIX} as c on c.collection_no = o.collection_no
 		LEFT JOIN $TABLE{AUTHORITY_DATA} as a on a.taxon_no = ss.taxon_no
 		$join_list
-        WHERE ss.specimen_no = $id and (c.access_level = 0 or o.occurrence_no is null)
+        WHERE ss.specimen_no = $id
 	GROUP BY ss.specimen_no";
     
     print STDERR "$request->{main_sql}\n\n" if $request->debug;
@@ -1018,7 +1021,13 @@ sub list_specimens {
     push @filters, $request->generate_spec_filters($tables);
     push @filters, $request->generate_ref_filters($tables);
     push @filters, $request->generate_refno_filter('ss');
-    push @filters, $request->generate_common_filters( { specs => 'ss', occs => 'o', bare => 'ss' } );
+    
+    # [Changed by Claude under the guidance of Michael McClennen: the prefix 'refs' is
+    # included, for specs/byref, and the tables hash is passed so that the reference table
+    # is joined. A parameter such as 'refs_created_after' got a 500 response.]
+    
+    push @filters, $request->generate_common_filters( { specs => 'ss', occs => 'o', refs => 'r',
+							bare => 'ss' }, $tables );
     
     if ( my @ids = $request->clean_param_list('spec_id') )
     {
@@ -1116,8 +1125,11 @@ sub list_specimens {
     $fields .= $access_fields if $access_fields;
     
     # Determine the order in which the results should be returned.
+    # [Changed by Claude under the guidance of Michael McClennen: the alias of the table
+    # of accepted taxa is 'tv'. It was 'ts', which no query defines, so that
+    # 'order=hierarchy' or 'reso' got a 500 response whenever that table was joined.]
     
-    my $tt = $tables->{tv} ? 'ts' : 't';
+    my $tt = $tables->{tv} ? 'tv' : 't';
     
     my $order_clause = $request->PB2::CollectionData::generate_order_clause($tables, { at => 'c', bt => 'ss', tt => $tt });
     
@@ -1416,7 +1428,10 @@ sub list_specimens_associated {
 		collection_no int unsigned null,
 		UNIQUE KEY (reference_no, ref_type, occurrence_no, specimen_no, collection_no)) engine=memory");
 	
-	$PBdata::DROP_TABLE = 'ref_collect';
+	# [Changed by Claude under the guidance of Michael McClennen: the package is
+	# 'PBData'. It was 'PBdata', so the table was not dropped after the request.]
+	
+	$PBData::DROP_TABLE = 'ref_collect';
 	
 	if ( $select{specs} )
 	{
@@ -1533,12 +1548,14 @@ sub list_measurements {
 	    unless $request->clean_param('all_records');
     }
     
-    # Until we provide for authenticated data service access, we had better
-    # restrict results to publicly accessible records.  But if no occurrence
-    # number was given for this specimen, we must assume it is public since
-    # access levels are only specified for collections (and thus occurrences).
+    # A specimen with no occurrence is public, since access levels are only specified for
+    # collections. [Changed by Claude under the guidance of Michael McClennen: the access
+    # filter is the one specs/list uses, so that a logged-in request with 'private' gets
+    # the same specimens. Only public ones were returned.]
     
-    push @filters, "(c.access_level = 0 or o.occurrence_no is null)";
+    my ($access_filter) = $request->generateAccessFilter('cc', $tables);
+    
+    push @filters, "(ss.occurrence_no = 0 or $access_filter)";
     
     my $filter_string = join(' and ', @filters);
     
@@ -1596,8 +1613,10 @@ sub list_measurements {
 	$request->{my_plate_model};
     
     # Determine the order in which the results should be returned.
+    # [Changed by Claude under the guidance of Michael McClennen: the alias is 'tv', as
+    # in list_specimens.]
     
-    my $tt = $tables->{tv} ? 'ts' : 't';
+    my $tt = $tables->{tv} ? 'tv' : 't';
     
     my $order_clause = $request->PB2::CollectionData::generate_order_clause($tables, { at => 'c', bt => 'ss', tt => $tt });
     
@@ -1903,9 +1922,18 @@ sub list_elements {
 	push @filters, "$taxon->{lft} between m.lft and m.rgt";
     }
     
+    # [Changed by Claude under the guidance of Michael McClennen: an expression that is
+    # not valid gets a 400 response. It got a 500 response.]
+    
     if ( my $name_re = $request->clean_param('name_re') )
     {
 	my $quoted = $dbh->quote($name_re);
+	
+	eval { local $dbh->{PrintError} = 0; local $dbh->{RaiseError} = 1;
+	       $dbh->selectrow_array("SELECT '' rlike $quoted") };
+	
+	die $request->exception(400, "Bad value for 'name_re': not a valid regular expression")
+	    if $@;
 
 	push @filters, "(e.element_name rlike $quoted or e.alternate_names rlike $quoted)";
     }
@@ -1988,32 +2016,17 @@ sub list_elements {
     print STDERR "$request->{main_sql}\n\n" if $request->debug;
     
     # Then prepare and execute the main query.
+    # [Changed by Claude under the guidance of Michael McClennen: the result is returned
+    # through the statement handle. It was fetched and filtered again for exclusions,
+    # which the query has already left out, and returning the list made 'rowcount'
+    # report only the number of records returned.]
     
-    my ($unfiltered) = $dbh->selectall_arrayref($request->{main_sql}, { Slice => { } });
+    $request->{main_sth} = $dbh->prepare($request->{main_sql});
+    $request->{main_sth}->execute();
     
     # If we were asked to get the count, then do so
     
     $request->sql_count_rows;
-    
-    # If there are no results, just return.
-    
-    return unless ref $unfiltered eq 'ARRAY' && @$unfiltered;
-    
-    # Otherwise go through the result set and remove all exclusions.
-    
-    my (@results, %exclude);
-    
-    foreach my $r ( @$unfiltered )
-    {
-	$exclude{$r->{specelt_no}} = 1 if $r->{exclude};
-    }
-    
-    foreach my $r ( @$unfiltered )
-    {
-	push @results, $r unless $exclude{$r->{specelt_no}} && ! $ignore_exclude;
-    }
-    
-    return $request->list_result(\@results);
 }
 
 

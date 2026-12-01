@@ -5933,6 +5933,19 @@ sub generate_order_clause {
 	    $tables->{$tt} = 1;
 	}
 
+	# [Changed by Claude under the guidance of Michael McClennen: for specimens, the
+	# identification is the name of the specimen's taxon, or else the name in its
+	# occurrence. The specimen table has no name fields, so 'order=identification' got
+	# a 500 response.]
+	
+	elsif ( $term eq 'identification' && $bt eq 'ss' )
+	{
+	    $dir ||= 'asc';
+	    
+	    push @exprs, "ifnull(a.taxon_name, concat_ws(' ', o.genus_name, o.subgenus_name, " .
+		"o.species_name, o.subspecies_name)) $dir";
+	}
+	
 	elsif ( $term eq 'identification' )
 	{
 	    $dir ||= 'asc';
