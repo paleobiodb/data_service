@@ -1017,12 +1017,16 @@ our ($DROP_TABLE);
 			place => 1,
 			title => 'Single database contributor',
 			method => 'get_person' },
+	# [Changed by Claude under the guidance of Michael McClennen: the contributor is
+	# given by identifier only; the operation does not accept a name.]
 	"This operation returns information about a single database contributor,",
-	"specified by either name or identifier.");
+	"specified by identifier.");
     
     $ds2->define_node({ path => 'people/me',
 			place => 2,
-			title => 'Currenly logged-in user',
+			# [Changed by Claude under the guidance of Michael McClennen: a
+			# typo in the title is fixed.]
+			title => 'Currently logged-in user',
 			method => 'get_person',
 		        arg => 'loggedin' },
 	"If this operation is executed by somebody who is logged in to the database,",
@@ -1032,9 +1036,10 @@ our ($DROP_TABLE);
     $ds2->define_node({ path => 'people/list',
 			place => 3,
 			method => 'list' },
+	# [Changed by Claude under the guidance of Michael McClennen: the operation does
+	# not require a login, which the text said it did.]
 	"This operation returns lists of database contributors, selected according to",
-	"the specified criteria. It is only available to people who are logged in to the",
-	"database.");
+	"the specified criteria.");
     
     # $ds2->define_node({ path => 'people/auto',
     # 			method => 'people_auto',
