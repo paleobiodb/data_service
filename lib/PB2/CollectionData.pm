@@ -991,10 +991,14 @@ sub initialize {
 	    "The number of fossil occurrences in the database that are associated with this stratum.",
 	    "The above note about geographic area selection also applies.");
     
+    # [Changed by Claude under the guidance of Michael McClennen: 'max_ma' is the greatest
+    # early age. It was the least, so that occs/strata gave the early bound of the
+    # youngest collection.]
+    
     $ds->define_block('1.2:strata:occs' =>
 	{ select => ['count(distinct c.collection_no) as n_colls',
 		     'count(*) as n_occs', 'cs.grp', 'cs.formation', 'cs.member',
-		     'min(c.early_age) as max_ma', 'min(c.late_age) as min_ma',
+		     'max(c.early_age) as max_ma', 'min(c.late_age) as min_ma',
 		     'group_concat(distinct cs.cc) as cc_list',
 		     'group_concat(distinct cs.lithology) as lithology'],
 	  tables => [ 'cs' ] },
@@ -1048,7 +1052,10 @@ sub initialize {
     # 	    "occurrences in this stratum lie, from the Scotese model.");
     
     $ds->define_block('1.2:strata:auto' =>
-	{ select => [ 'name', 'rank', 'n_colls', 'n_occs', 
+	# [Changed by Claude under the guidance of Michael McClennen: the counts are added
+	# up over the countries, which have a row each. One country's counts were
+	# reported.]
+	{ select => [ 'name', 'rank', 'sum(n_colls) as n_colls', 'sum(n_occs) as n_occs',
 		      'group_concat(distinct cc) as cc_list' ] },
 	{ output => 'record_type', com_name => 'typ', value => 'str' },
 	    "The type of this record: 'str' for a stratum",
@@ -1534,8 +1541,11 @@ sub initialize {
 	    "Return only records based on published sources, if the value C<YES> is given for this",
 	    "parameter. If the value C<NO> is given, return only records based on unpublished data.",
 	{ param => 'strat', valid => ANY_VALUE, list => ',' },
+	    # [Changed by Claude under the guidance of Michael McClennen: the text says
+	    # that a name may match any part of a stratum name.]
 	    "Return only records that fall within the named geological stratum or strata.  You",
-	    "may specify more than one, separated by commas.  Names may include the standard",
+	    "may specify more than one, separated by commas.  A name may match any part of a",
+	    "stratum name.  Names may include the standard",
 	    "SQL wildcards C<%> and C<_>, and may be followed by any of",
 	    "'fm', 'gp', 'mbr'.  If none of these suffixes is given, then all matching",
 	    "stratigraphic names will be selected.  If the parameter value begins with C<!>,",
@@ -1875,8 +1885,13 @@ sub initialize {
     $ds->define_ruleset('1.2:strata:selector' =>
 	{ param => 'all_records', valid => FLAG_VALUE },
 	    "Return all stratum names known to the database.",
+	# [Changed by Claude under the guidance of Michael McClennen: the text says how
+	# names are matched.]
 	{ param => 'name', valid => ANY_VALUE, list => ',' },
-	    "A full or partial name.  You can use % and _ as wildcards.",
+	    "A full or partial name, which may match any part of a stratum name.  You can use",
+	    "% and _ as wildcards, and you may specify more than one name, separated by",
+	    "commas.  A name may be followed by 'fm', 'gp', or 'mbr' to select only strata of",
+	    "that rank.",
 	{ optional => 'rank', valid => ENUM_VALUE('formation','group','member') },
 	    "Return only strata of the specified rank: formation, group or member",
 	{ param => 'lngmin', valid => COORD_VALUE('lng') },
@@ -1911,11 +1926,13 @@ sub initialize {
     
     $ds->define_ruleset('1.2:strata:auto' =>
 	{ param => 'name', valid => ANY_VALUE },
-	    "A full or partial name.  It must have at least 3 significant characters,",
-	    "and may end in a space followed by either 'g' or 'f' to indicate",
-	    "that you are looking for a group or formation.",
-	{ optional => 'rank', valid => ENUM_VALUE('formation','group') },
-	    "Return only strata of the specified rank: formation or group.",
+	    "The beginning of a name.  It must have at least 3 significant characters,",
+	    "and may end in a space followed by 'g' or 'gp', 'f' or 'fm', or 'm' or 'mbr'",
+	    "to indicate that you are looking for a group, formation, or member.",
+	# [Changed by Claude under the guidance of Michael McClennen: 'member' is
+	# accepted, and the suffixes are documented as they are recognized.]
+	{ optional => 'rank', valid => ENUM_VALUE('formation','group','member') },
+	    "Return only strata of the specified rank: formation, group, or member.",
 	    "This may be overridden by a suffix on the value of B<C<name>>.",
 	{ param => 'lngmin', valid => DECI_VALUE },
 	{ param => 'lngmax', valid => DECI_VALUE },
@@ -2681,7 +2698,31 @@ sub list_coll_strata {
     
     if ( my @names = $request->clean_param_list('name') )
     {
-	push @filters, $request->generate_stratname_filter('cs', \@names, $rank);
+	push @filters, $request->generate_stratname_filter('cs', \@names, $rank, 'name');
+    }
+    
+    # [Added by Claude under the guidance of Michael McClennen: only strata that have a
+    # name at the selected rank (or at any rank, if none is selected) are returned. The
+    # collections without one were returned as a stratum with no name.]
+    
+    if ( defined $rank && $rank eq 'group' )
+    {
+	push @filters, "cs.grp <> ''";
+    }
+    
+    elsif ( defined $rank && $rank eq 'formation' )
+    {
+	push @filters, "cs.formation <> ''";
+    }
+    
+    elsif ( defined $rank && $rank eq 'member' )
+    {
+	push @filters, "cs.member <> ''";
+    }
+    
+    else
+    {
+	push @filters, "(cs.grp <> '' or cs.formation <> '' or cs.member <> '')";
     }
     
     push @filters, "1=1" unless @filters;
@@ -2805,7 +2846,7 @@ sub strata_auto {
 	FROM $TABLE{STRAT_RAW} as sn
         WHERE $filter_string
 	GROUP BY name, rank
-	ORDER BY n_occs desc
+	ORDER BY sum(n_occs) desc, name
 	$limit";
     
     print STDERR "$request->{main_sql}\n\n" if $request->debug;
@@ -2849,12 +2890,19 @@ sub auto_complete_str {
     
     my $country_field = $options->{countries} ? 'country' : 'cc';
     
+    # [Changed by Claude under the guidance of Michael McClennen: the rows are grouped by
+    # name and rank, and their counts added up. Without the grouping, group_concat made a
+    # single row of all the matching strata, which was returned with the name of one of
+    # them.]
+    
     my $sql = "
 	SELECT name, rank, group_concat(distinct $country_field) as cc_list,
-		n_colls, n_occs, 'str' as record_type, 'str' as record_id
+		sum(n_colls) as n_colls, sum(n_occs) as n_occs, 'str' as record_type,
+		'str' as record_id
 	FROM $TABLE{STRAT_RAW} as sn
 	WHERE $filter_string
-	ORDER BY n_occs desc LIMIT $limit";
+	GROUP BY name, rank
+	ORDER BY sum(n_occs) desc, name LIMIT $limit";
     
     print STDERR "$sql\n\n" if $request->debug;
     
@@ -3073,9 +3121,16 @@ sub generateStrataFilters {
 }
 
 
+# [Changed by Claude under the guidance of Michael McClennen: the optional argument
+# $param gives the name of the parameter for the warning, which was always 'strat'. The
+# characters of each name that have a meaning in a regular expression are escaped, so
+# that they match themselves. A name such as 'Hell(' got a 500 response.]
+
 sub generate_stratname_filter {
     
-    my ($request, $mt, $names_ref, $rank) = @_;
+    my ($request, $mt, $names_ref, $rank, $param) = @_;
+    
+    $param ||= 'strat';
     
     my $dbh = $request->get_connection;
     
@@ -3096,15 +3151,16 @@ sub generate_stratname_filter {
 	
 	next unless defined $name && $name ne '';
 	
-	$name =~ s/%/.*/g;
-	$name =~ s/_/./g;
-	
 	unless ( $name =~ /[a-zA-Z]/ )
 	{
-	    $request->add_warning("bad value '$name' for parameter 'strat', " .
+	    $request->add_warning("bad value '$name' for parameter '$param', " .
 				  "must contain at least one letter");
 	    next;
 	}
+	
+	$name =~ s/([\\.^\$|?*+()\[\]{}])/\\$1/g;
+	$name =~ s/%/.*/g;
+	$name =~ s/_/./g;
 	
 	if ( $name =~ qr{ ^ (.*?) \s+ (fm|mbr|gp) $ }xsi )
 	{
@@ -3197,12 +3253,20 @@ sub generate_strata_auto_filters {
     my $name = $request->clean_param('name');
     my $rank = $request->clean_param('rank');
     
+    # [Changed by Claude under the guidance of Michael McClennen: the exception is thrown.
+    # It was returned, and then used as a filter, so that a name shorter than 3 characters
+    # got a 500 response.]
+    
     unless ( $name && length($name) >= 3 )
     {
-	return $request->exception(400, "You must specify at least 3 characters to be matched against strata names");
+	die $request->exception(400, "You must specify at least 3 characters to be matched against strata names");
     }
     
-    if ( $name =~ /(.*)\s+(formation|fm|group|gp|member|mbr)\w*$/i )
+    # [Changed by Claude under the guidance of Michael McClennen: the documented suffixes
+    # 'g' and 'f' are recognized, and 'm' for members. A name such as 'Hell f' matched
+    # nothing.]
+    
+    if ( $name =~ /^(.*?)\s+(f|fm|formation|g|gp|grp|group|m|mbr|member)[.]?$/i )
     {
 	$rank = $2;
 	$name = $1;
@@ -3210,17 +3274,17 @@ sub generate_strata_auto_filters {
 
     if ( $rank )
     {
-	if ( $rank =~ /^formation$|^fm$/i )
+	if ( $rank =~ /^f/i )
 	{
 	    push @filters, "rank = 'Fm'";
 	}
 	
-	elsif ( $rank =~ /^group$|^gp$/i )
+	elsif ( $rank =~ /^g/i )
 	{
 	    push @filters, "rank = 'Gp'";
 	}
 	
-	elsif ( $rank =~ /^member$|^mbr$/i )
+	elsif ( $rank =~ /^m/i )
 	{
 	    push @filters, "rank = 'Mbr'";
 	}
@@ -3295,13 +3359,15 @@ sub generate_strata_auto_filters {
     }
     
     # If latitude bounds were specified, add filters for them.
+    # [Changed by Claude under the guidance of Michael McClennen: a bound of 0 is applied.
+    # It was ignored, so that 'latmax=0' selected strata in the northern hemisphere.]
     
-    if ( $y1 && $y1 < 90.0 && $y1 > -90.0 )
+    if ( defined $y1 && $y1 ne '' && $y1 < 90.0 && $y1 > -90.0 )
     {
 	push @filters, "$mt.lat_max > $y1";
     }
     
-    if ( $y2 && $y2 < 90.0 && $y2 > -90.0 )
+    if ( defined $y2 && $y2 ne '' && $y2 < 90.0 && $y2 > -90.0 )
     {
 	push @filters, "$mt.lat_min < $y2";
     }
@@ -5049,10 +5115,15 @@ sub generateMainFilters {
     
     # Check for parameters 'formation', 'stratgroup', 'member'
     
+    # [Changed by Claude under the guidance of Michael McClennen: in each name, the
+    # characters that have a meaning in a regular expression are escaped, so that they
+    # match themselves. A name such as 'Hell(' got a 500 response.]
+    
     if ( my @formations = $request->clean_param_list('formation') )
     {
 	foreach my $f (@formations)
 	{
+	    $f =~ s/([\\.^\$|?*+()\[\]{}])/\\$1/g;
 	    $f =~ s/%/.*/g;
 	    $f =~ s/_/./g;
 	}
@@ -5067,6 +5138,7 @@ sub generateMainFilters {
     {
 	foreach my $f (@stratgroups)
 	{
+	    $f =~ s/([\\.^\$|?*+()\[\]{}])/\\$1/g;
 	    $f =~ s/%/.*/g;
 	    $f =~ s/_/./g;
 	}
@@ -5081,6 +5153,7 @@ sub generateMainFilters {
     {
 	foreach my $f (@members)
 	{
+	    $f =~ s/([\\.^\$|?*+()\[\]{}])/\\$1/g;
 	    $f =~ s/%/.*/g;
 	    $f =~ s/_/./g;
 	}
@@ -6033,21 +6106,28 @@ sub generate_strata_order_clause {
 	    $dir = $2;
 	}
 	
+	# [Changed by Claude under the guidance of Michael McClennen: the ages are those
+	# of each stratum, the greatest early age and the least late age, as in the
+	# output. The age of an arbitrary collection in it was used. For 'name', empty
+	# names are skipped in finding the first name of each stratum, as they are empty
+	# strings rather than null.]
+	
 	if ( $term eq 'max_ma' )
 	{
 	    $dir ||= 'desc';
-	    push @exprs, "c.early_age $dir";
+	    push @exprs, "max(c.early_age) $dir";
 	}
 	
 	elsif ( $term eq 'min_ma' )
 	{
 	    $dir ||= 'desc';
-	    push @exprs, "c.late_age $dir";
+	    push @exprs, "min(c.late_age) $dir";
 	}
 	
 	elsif ( $term eq 'name' )
 	{
-	    push @exprs, "coalesce(cs.grp, cs.formation, cs.member) $dir, cs.formation $dir, cs.member $dir"
+	    push @exprs, "coalesce(nullif(cs.grp, ''), nullif(cs.formation, ''), cs.member) $dir, " .
+		"cs.formation $dir, cs.member $dir"
 	}
 	
 	elsif ( $term eq 'n_occs' )

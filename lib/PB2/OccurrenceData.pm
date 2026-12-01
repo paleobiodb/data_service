@@ -3345,13 +3345,22 @@ sub list_occs_strata {
     
     push @filters, $access_filter;
     
+    # [Added by Claude under the guidance of Michael McClennen: only strata that have a
+    # name are returned. The occurrences in collections without one were returned as a
+    # stratum with no name.]
+    
+    push @filters, "(cs.grp <> '' or cs.formation <> '' or cs.member <> '')";
+    
     my $filter_string = join(' and ', @filters);
     
     # Figure out the order in which we should return the strata.  If none
     # is selected by the options, sort by name ascending.
+    # [Changed by Claude under the guidance of Michael McClennen: empty names are skipped
+    # in finding the first name of each stratum. They are empty strings rather than null,
+    # so the strata without a group were ordered as if their name was empty.]
     
     my $order_clause = $request->PB2::CollectionData::generate_strata_order_clause({ rank_table => 's' }) ||
-	"coalesce(cs.grp, cs.formation, cs.member), cs.formation, cs.member";
+	"coalesce(nullif(cs.grp, ''), nullif(cs.formation, ''), cs.member), cs.formation, cs.member";
     
     # If the 'strict' parameter was given, make sure we haven't generated any
     # warnings. 
