@@ -3620,6 +3620,8 @@ sub ApplyDifferences {
 	say STDERR "  Updated $UPDATE_SCALES timescales" if $UPDATE_SCALES > 0;
 	say STDERR "  Updated $UPDATE_SEQUENCES timescale sequences" if $UPDATE_SEQUENCES > 0;
 	say STDERR "";
+	say STDERR " *** Don't forget to run build_tables.pl -I to update the interval map ***";
+	say STDERR "";
     }
     
     elsif ( $opt_debug )
