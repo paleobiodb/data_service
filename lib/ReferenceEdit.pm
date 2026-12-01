@@ -212,10 +212,14 @@ sub validate_action {
 	    $authorfirst[$i] = $authorfirst;
 	    $authorlast[$i] = $authorlast;
 	    
-	    # Make sure that each author has at least two letters in the last name,
+	    # Make sure that each author has at least one letter in the last name,
 	    # and that the name is properly capitalized unless CAPITAL is allowed.
+	    # [Changed by Claude under the guidance of Michael McClennen: one letter is
+	    # enough, as the message E_NAME_EMPTY says, and a last name of one letter must
+	    # only be a capital. Two letters were required, so that a last name such as
+	    # 'K' was rejected.]
 	    
-	    if ( $authorlast[$i] !~ / \pL .* \pL /xs )
+	    if ( $authorlast[$i] !~ / \pL /xs )
 	    {
 		$edt->add_condition('E_NAME_EMPTY', 'Author', $i+1);
 		next;
@@ -223,7 +227,7 @@ sub validate_action {
 	    
 	    elsif ( ! $edt->allows('CAPITAL') )
 	    {
-		if ( $authorlast !~ / ^ \p{Lu} .* \p{Ll} /xs )
+		if ( $authorlast !~ / ^ \p{Lu} (?: .* \p{Ll} | [^\pL]* $ ) /xs )
 		{
 		    $edt->add_condition('C_CAPITAL', 'Author', $i+1);
 		}
@@ -381,10 +385,11 @@ sub validate_action {
 	    $editorfirst[$i] = $editorfirst;
 	    $editorlast[$i] = $editorlast;
 	    
-	    # Make sure that each editor has at least two letters in the last name,
+	    # Make sure that each editor has at least one letter in the last name,
 	    # and that the name is properly capitalized unless CAPITAL is allowed.
+	    # [Changed by Claude under the guidance of Michael McClennen: as for authors.]
 	    
-	    if ( $editorlast !~ / \pL .* \pL /xs )
+	    if ( $editorlast !~ / \pL /xs )
 	    {
 		$edt->add_condition('E_NAME_EMPTY', 'Editor', $i+1);
 		next;
@@ -392,7 +397,7 @@ sub validate_action {
 	    
 	    elsif ( ! $edt->allows('CAPITAL') )
 	    {
-		if ( $editorlast !~ / ^ \p{Lu} .* \p{Ll} /xs )
+		if ( $editorlast !~ / ^ \p{Lu} (?: .* \p{Ll} | [^\pL]* $ ) /xs )
 		{
 		    $edt->add_condition('C_CAPITAL', 'Editor', $i+1);
 		}
