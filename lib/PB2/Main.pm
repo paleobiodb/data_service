@@ -907,8 +907,11 @@ our ($DROP_TABLE);
     $ds2->define_node({ path => 'opinions/list',
 			place => 2,
 			title =>'List of opinions',
-			usage => [ "opinions/list.json?created_since=7d",
-				   "opinions/list.json?author=Osborn" ],
+			# [Changed by Claude under the guidance of Michael McClennen: the
+			# examples use the names of the parameters. 'created_since' and
+			# 'author' are not accepted.]
+			usage => [ "opinions/list.json?ops_created_after=7d",
+				   "opinions/list.json?op_author=Osborn" ],
 			method => 'list_opinions',
 			default_limit => $ref_limit,
 			optional_output => '1.2:opinions:output_map' },
@@ -1033,8 +1036,12 @@ our ($DROP_TABLE);
 	"it returns the name and identifier of that person. This can be used by a",
 	"web application to determine the database identifier corresponding to its user.");
     
+    # [Changed by Claude under the guidance of Michael McClennen: the node has a title,
+    # which the list of operations shows in place of its path.]
+    
     $ds2->define_node({ path => 'people/list',
 			place => 3,
+			title => 'List of database contributors',
 			method => 'list' },
 	# [Changed by Claude under the guidance of Michael McClennen: the operation does
 	# not require a login, which the text said it did.]
@@ -1138,7 +1145,10 @@ our ($DROP_TABLE);
     $ds2->define_node({ path => 'eduresources/list',
     			title => "List of educational resources",
     			place => 2,
-			usage => [ "eduresources/list.json" ],
+			# [Changed by Claude under the guidance of Michael McClennen: the
+			# example gives 'all_records'. Without a parameter, the operation
+			# gets a 400 response.]
+			usage => [ "eduresources/list.json?all_records" ],
     			output => '1.2:eduresources:basic',
     			optional_output => '1.2:eduresources:optional_output',
     			method => 'list_resources' },

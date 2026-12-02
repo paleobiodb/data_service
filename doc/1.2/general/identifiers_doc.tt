@@ -97,7 +97,9 @@ A fossil collection record.
 
 A geologic time interval record.
 
-=item tsc | L<tsc:1|op:scales/single.json?id=tsc:1> | I<n/a>
+<%# Changed by Claude under the guidance of Michael McClennen: the example uses the operation
+    timescales/single. The path scales/single does not exist. %>
+=item tsc | L<tsc:1|op:timescales/single.json?id=tsc:1> | I<n/a>
 
 A geologic time scale record.
 

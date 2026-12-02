@@ -646,6 +646,18 @@ sub generate_result {
 	$request->output_vocab($vocab_value);
     }
     
+    # [Added by Claude under the guidance of Michael McClennen: a vocabulary given
+    # explicitly must be allowed for this path. Any vocabulary defined for the data
+    # service was accepted, and one the operation does not support gave an empty record.]
+    
+    elsif ( defined $request->special_value('vocab') )
+    {
+	my $allow_vocab = $ds->node_attr($path, 'allow_vocab');
+	
+	die $request->exception(400, "The vocabulary '$vocab_value' is not available for this operation")
+	    if ref $allow_vocab eq 'HASH' && ! $allow_vocab->{$vocab_value};
+    }
+    
     # Now that we know the format, we can set the response headers.
     
     $ds->_set_cors_header($request);
@@ -1390,8 +1402,14 @@ $warning
 </body></html>
 END_BODY
     
+	# [Changed by Claude under the guidance of Michael McClennen: the CORS header is
+	# set here too, as for the formats that generate their own error messages. Without
+	# it, a web application could not read why a request in a text format failed, if
+	# the error occurred before the operation was executed.]
+	
 	$Web::DataService::FOUNDATION->set_content_type($outer, 'text/html');
 	$Web::DataService::FOUNDATION->set_header($outer, 'Content-Disposition' => 'inline');
+	$Web::DataService::FOUNDATION->set_cors_header($outer, "*");
 	$Web::DataService::FOUNDATION->set_status($outer, $code);
 	$Web::DataService::FOUNDATION->set_body($outer, $body);
     }
