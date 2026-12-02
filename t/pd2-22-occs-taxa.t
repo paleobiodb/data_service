@@ -309,6 +309,28 @@ subtest 'occs/quickdiv' => sub {
     my $body = $response ? $response->decoded_content : '';
     
     unlike( $body, qr{\d[.]\d*0"}, "the ages have no trailing zeros" );
+    
+    # The value of 'loc' was put into the query unquoted, so that a valid geometry got a
+    # 500 response, and a value beginning like one could change the query. [Added by
+    # Claude under the guidance of Michael McClennen]
+    
+    my $box = "lngmin=-130&lngmax=-60&latmin=20&latmax=55";
+    my $loc = "POLYGON((-130 20,-60 20,-60 55,-130 55,-130 20))";
+    
+    my @by_box = $T->fetch_records("/occs/quickdiv.json?base_name=$FAMILY&$box", "quickdiv box");
+    my @by_loc = $T->fetch_records("/occs/quickdiv.json?base_name=$FAMILY&loc=$loc", "quickdiv loc");
+    
+    ok( @by_loc, "loc gives a result" );
+    is_deeply( [ map { "$_->{nam} $_->{noc}" } @by_loc ], [ map { "$_->{nam} $_->{noc}" } @by_box ],
+	       "loc gives the same counts as the equivalent bounding box" );
+    
+    $T->fetch_nocheck("/occs/quickdiv.json?base_name=$FAMILY&loc=x%27", "quickdiv bad loc");
+    $T->ok_response_code('400', "a value of 'loc' that is not a geometry gets a 400 response");
+    
+    my @quoted = fetch_any("/occs/quickdiv.json?base_name=$FAMILY&loc=POLYGON((0 0%27)",
+			   "quickdiv loc with a quote");
+    
+    $T->ok_response_code('200', "a value with a quote is quoted, and selects nothing");
 };
 
 
