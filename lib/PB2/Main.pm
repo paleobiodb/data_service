@@ -1153,12 +1153,14 @@ our ($DROP_TABLE);
     			optional_output => '1.2:eduresources:optional_output',
     			method => 'list_resources' },
     	"The operation B<C<eduresources/list>> returns information about one or more",
+	# [Changed by Claude under the guidance of Michael McClennen: the operation
+	# requires a login. The text said that without one it returned the active
+	# resources.]
 	"educational resource records, selected according to the query parameters.",
-	"Unless you are logged in to the database, the results will only include",
-	"active resources. If you are logged in, you will additionally be able to",
-	"see inactive resources that you originally submitted. If you have the",
-	"B<Educational Resources> special permission, you will be able to see",
-	"all active and inactive resource records.");
+	"This operation requires you to be logged in to the database. Unless you have",
+	"the B<Educational Resources> special permission, you will only be able to see",
+	"records that you originally submitted. The active resources are available",
+	"to everyone through L<eduresources/active|node:eduresources/active>.");
     
     $ds2->define_node({ path => 'eduresources/active',
     			title => "Active educational resources",
