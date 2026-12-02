@@ -688,7 +688,15 @@ sub extract_errwarn {
     
     else	# assume text format response
     {
-	my @lines = split qr{[\r\n]+}, $body, 100;
+	# [Changed by Claude under the guidance of Michael McClennen: the body is split
+	# into all of its lines, and the scan stops at the first line that does not belong
+	# to the header. With a limit of 100, the last item held the rest of the body,
+	# which could not be parsed if the lines ended with carriage returns alone
+	# ('lb=cr'). A parse error is detected by the result of 'parse', since
+	# 'error_diag' keeps reporting the last error after later lines are parsed
+	# successfully.]
+	
+	my @lines = split qr{[\r\n]+}, $body;
 	my @fields;
 	
 	my $format = $lines[0] =~ qr{^"} ? 'csv' : 'tsv';
@@ -697,14 +705,13 @@ sub extract_errwarn {
 	{
 	    if ( $format eq 'csv' )
 	    {
-		$tester->{csv}->parse($line);
-		@fields = $tester->{csv}->fields;
-		
-		if ( $tester->{csv}->error_diag() )
+		unless ( $tester->{csv}->parse($line) )
 		{
 		    fail("$message parsing header (csv)");
 		    diag("    " . $tester->{csv}->error_diag());
 		}
+		
+		@fields = $tester->{csv}->fields;
 	    }
 	    
 	    else
@@ -723,6 +730,15 @@ sub extract_errwarn {
 	    }
 	    
 	    elsif ( lc $fields[0] eq 'records:' )
+	    {
+		last;
+	    }
+	    
+	    # A line that has neither two values nor a first value ending in a colon nor
+	    # an empty first value (a parameter) is the line of field names, and the
+	    # records follow.
+	    
+	    elsif ( @fields != 2 && $fields[0] !~ qr{:$} && $fields[0] ne '' )
 	    {
 		last;
 	    }
@@ -1578,16 +1594,19 @@ sub extract_records_text {
 	
 	# Extract a list of values from each line.
 	
+	# [Changed by Claude under the guidance of Michael McClennen: a parse error is
+	# detected by the result of 'parse', since 'error_diag' keeps reporting the last
+	# error, so that every response parsed after one with an error failed.]
+	
 	if ( $format eq 'csv' )
 	{
-	    $tester->{csv}->parse($line);
-	    @cells = $tester->{csv}->fields;
-	    
-	    if ( $tester->{csv}->error_diag() )
+	    unless ( $tester->{csv}->parse($line) )
 	    {
 		fail("$message parse error at line $line_no (csv)");
 		diag("    " . $tester->{csv}->error_diag());
 	    }
+	    
+	    @cells = $tester->{csv}->fields;
 	}
 	
 	else
@@ -1757,11 +1776,17 @@ sub extract_records_ris {
 	{
 	    # If this is a metadata record, discard it.
 	    
+	    # [Changed by Claude under the guidance of Michael McClennen: the discarded
+	    # record is cleared. It was kept, so that the next record was added to it, and
+	    # with 'datainfo' the entries for the data source and documentation were
+	    # returned as one record, followed by the entry for the record counts.]
+	    
 	    if ( $section eq 'metadata-maybe' && $record->{TY} eq 'GEN' && 
 		 (lc $record->{TI} eq 'data source' || 
 		  lc $record->{TI} eq 'documentation' ||
 		  lc $record->{TI} eq 'record counts') )
 	    {
+		$record = { };
 		next;
 	    }
 	    
@@ -1917,18 +1942,23 @@ sub extract_info_text {
 	$raw_data = $2;
 	my $line = $1;
 	
-	if ( $line =~ qr{^"Parameters:"}xsi )
+	# [Changed by Claude under the guidance of Michael McClennen: the lines that begin
+	# the parameters and the records, and the lines of the parameters, are recognized
+	# in tsv as well as csv. They were recognized only with the quotes of csv, so that
+	# in tsv the parameters were not found and the records were read as information.]
+	
+	if ( $line =~ qr{ ^ "? Parameters: "? $ }xsi )
 	{
 	    $section = 'parameters';
 	    next LINE;
 	}
 	
-	elsif ( $section eq 'parameters' && $line !~ qr{^""} )
+	elsif ( $section eq 'parameters' && $line !~ qr{ ^ (?: "" | \t ) }xs )
 	{
 	    $section = 'info';
 	}
 	
-	elsif ( $line =~ qr{^"Records:"} )
+	if ( $line =~ qr{ ^ "? Records: "? $ }xsi )
 	{
 	    last LINE;
 	}
@@ -1937,15 +1967,17 @@ sub extract_info_text {
 	{
 	    if ( $format eq 'csv' )
 	    {
-		$tester->{csv}->parse($line);
-		my ($dummy, $param, $value) = $tester->{csv}->fields;
-		$info->{parameters}{$param} = $value;
+		# [Changed by Claude under the guidance of Michael McClennen: a parse
+		# error is detected by the result of 'parse', as above.]
 		
-		if ( $tester->{csv}->error_diag() )
+		unless ( $tester->{csv}->parse($line) )
 		{
 		    fail("$message (csv)");
 		    diag("    " . $tester->{csv}->error_diag());
 		}
+		
+		my ($dummy, $param, $value) = $tester->{csv}->fields;
+		$info->{parameters}{$param} = $value;
 	    }
 	    
 	    else
@@ -1961,16 +1993,18 @@ sub extract_info_text {
 	{
 	    if ( $format eq 'csv' )
 	    {
-		$tester->{csv}->parse($line);
-		my ($field, $value) = $tester->{csv}->fields;
-		$field =~ s/:$//;	# take off final ':', if one is found
-		$info->{$field} = $value;
+		# [Changed by Claude under the guidance of Michael McClennen: a parse
+		# error is detected by the result of 'parse', as above.]
 		
-		if ( $tester->{csv}->error_diag() )
+		unless ( $tester->{csv}->parse($line) )
 		{
 		    fail("$message (csv)");
 		    diag("    " . $tester->{csv}->error_diag());
 		}
+		
+		my ($field, $value) = $tester->{csv}->fields;
+		$field =~ s/:$//;	# take off final ':', if one is found
+		$info->{$field} = $value;
 	    }
 	    
 	    else

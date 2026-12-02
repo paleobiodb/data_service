@@ -24,6 +24,9 @@ use TestTables;
 
 use namespace::clean;
 
+# [Changed by Claude under the guidance of Michael McClennen: ok_result and ok_has_action
+# are exported like the other test subroutines. They could only be called as methods.]
+
 our (@EXPORT_OK) = qw(connect_to_database ok_eval ok_exception ok_last_result
 		      select_tester current_tester
 		      set_default_table default_table target_class
@@ -34,9 +37,10 @@ our (@EXPORT_OK) = qw(connect_to_database ok_eval ok_exception ok_last_result
 		      ok_has_one_condition ok_no_conditions ok_no_errors
 		      ok_only_conditions ok_only_warnings ok_only_errors
 		      ok_no_warnings ok_has_one_error ok_has_one_warning
-		      ok_has_error ok_has_warning ok_diag is_diag ok_can_proceed ok_cannot_proceed
+		      ok_has_error ok_has_warning ok_diag ok_result is_diag
+		      ok_can_proceed ok_cannot_proceed
 		      diag_errors diag_warnings diag_conditions
-		      ok_action ok_failed_action ok_commit ok_failed_commit ok_rollback
+		      ok_action ok_has_action ok_failed_action ok_commit ok_failed_commit ok_rollback
 		      clear_table ok_found_record ok_no_record ok_record_count
 		      get_table_name sql_command sql_fetchrow count_records fetch_records);
 		      
@@ -1638,9 +1642,14 @@ sub _ok_only_conditions {
 	return $INVERT_MODE;
     }
     
+    # [Changed by Claude under the guidance of Michael McClennen: a passing test is given
+    # its label, and the result is returned as in the other branches. The test had no
+    # label.]
+    
     else
     {
-	ok( !$INVERT_MODE );
+	ok( !$INVERT_MODE, $label );
+	return !$INVERT_MODE;
     }
 }
 
