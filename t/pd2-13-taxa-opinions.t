@@ -20,7 +20,7 @@ use strict;
 use feature 'unicode_strings';
 use feature 'fc';
 
-use Test::More tests => 12;
+use Test::More tests => 13;
 
 use lib qw(lib ../lib t);
 
@@ -531,6 +531,61 @@ subtest 'opinions/list' => sub {
     
     ok( @ids > 1 && ! grep( { $ids[$_] < $ids[$_-1] } 1..$#ids ),
 	"by default, the opinions are ordered by identifier" );
+};
+
+
+# Check the parameter 'ref_id' of opinions/list, which selects the opinions entered from
+# the specified references. It was not accepted. [Added by Claude under the guidance of
+# Michael McClennen]
+
+subtest 'opinions/list ref_id' => sub {
+    
+    my @a = $T->fetch_records("/opinions/list.json?op_author=$OP_AUTHOR", "opinions by author");
+    my %seen;
+    my @refs = grep { ! $seen{$_}++ } field_values('rid', @a);
+    
+    ok( @refs >= 2, "the opinions by the author come from at least two references" ) || return;
+    
+    my $two = "$refs[0],$refs[1]";
+    my @r = $T->fetch_records("/opinions/list.json?ref_id=$two", "ref_id");
+    
+    ok( @r && ! grep( { $_->{rid} ne $refs[0] && $_->{rid} ne $refs[1] } @r ),
+	"ref_id selects opinions from the references" );
+    
+    my $count = 0;
+    
+    foreach my $ref ( @refs[0..1] )
+    {
+	my ($c) = $T->fetch_records("/refs/single.json?id=$ref&show=counts", "refs/single $ref");
+	$count += $c->{rcp} // 0;
+    }
+    
+    is( scalar(@r), $count, "all of them, as counted by refs/single" );
+    
+    my @assoc = $T->fetch_records("/combined/associated.json?ref_id=$two&type=opn", "combined/associated");
+    
+    is_deeply( [ sort { $a cmp $b } field_values('oid', @r) ],
+	       [ sort { $a cmp $b } field_values('oid', @assoc) ],
+	       "the same opinions as combined/associated" );
+    
+    my @num = $T->fetch_records("/opinions/list.json?ref_id=" . join(',', map { /(\d+)/ } @refs[0..1]),
+				"ref_id by number");
+    
+    is_deeply( [ field_values('oid', @num) ], [ field_values('oid', @r) ], "numbers give the same" );
+    
+    my @c = $T->fetch_records("/opinions/list.json?ref_id=$two&op_type=class", "op_type=class");
+    
+    ok( @c && @c <= @r && ! grep( { $_->{otp} ne 'C' } @c ), "op_type=class selects among them" );
+    
+    my @f = fetch_any("/opinions/list.json?ref_id=$two&op_author=$OP_AUTHOR", "with op_author");
+    my %by_author = map { $_ => 1 } field_values('oid', @a);
+    
+    ok( @f && ! grep( { ! $by_author{$_} } field_values('oid', @f) ), "ref_id combines with op_author" );
+    
+    my @bad = fetch_any("/opinions/list.json?ref_id=foo", "bad ref_id");
+    
+    is( scalar(@bad), 0, "a bad value selects nothing" );
+    $T->ok_warning_like(qr{ref_id}, "with a warning");
 };
 
 
