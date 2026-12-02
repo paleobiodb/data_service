@@ -4070,9 +4070,19 @@ sub generateQuickDivFilters {
 	push @filters, "contains(geomfromtext($polygon), s.loc)";
     }
     
+    # [Changed by Claude under the guidance of Michael McClennen: the value of 'loc' is
+    # checked and quoted, as in generateMainFilters. It was put into the query as given,
+    # so that a valid geometry got a 500 response, and a value beginning like one could
+    # change the query.]
+    
     if ( my $loc = $request->clean_param('loc') )
     {
-	push @filters, "contains(geomfromtext($loc), s.loc)";
+	die $request->exception(400, "the value of 'loc' must be no more than 5000 characters")
+	    if length($loc) > 5000;
+	die $request->exception(400, "the value of 'loc' must be a geometry in WKT format")
+	    unless $loc =~ /^[a-zA-Z]+\s*[(]/;
+	my $quoted = $dbh->quote($loc);
+	push @filters, "contains(geomfromtext($quoted), s.loc)";
     }
     
     # At this point, if no geographic parameters have been specified then we

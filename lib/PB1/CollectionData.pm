@@ -1602,9 +1602,18 @@ sub generateMainFilters {
 	push @filters, "contains(geomfromtext($polygon), $mt.loc)";
     }
     
+    # [Changed by Claude under the guidance of Michael McClennen: the value of 'loc' is
+    # checked and quoted, as in data1.2. It was put into the query as given, so that any
+    # value could change the query.]
+    
     if ( my $loc = $self->clean_param('loc') )
     {
-	push @filters, "contains(geomfromtext($loc), $mt.loc)";
+	die "400 the value of 'loc' must be no more than 5000 characters\n"
+	    if length($loc) > 5000;
+	die "400 the value of 'loc' must be a geometry in WKT format\n"
+	    unless $loc =~ /^[a-zA-Z]+\s*[(]/;
+	my $quoted = $dbh->quote($loc);
+	push @filters, "contains(geomfromtext($quoted), $mt.loc)";
     }
     
     # Check for parameter 'plate'
