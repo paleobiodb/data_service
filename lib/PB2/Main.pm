@@ -399,7 +399,10 @@ our ($DROP_TABLE);
 	"It also includes the number of species, genera, families and orders within each",
 	"taxon that appear within the selected set of occurrences.  The parent taxon",
 	"identifier is also reported for each taxon, so that you are able to organize",
-	"the result records into their proper hierarchy.");
+	"the result records into their proper hierarchy.",
+	# [Added by Claude under the guidance of Michael McClennen]
+	"If no base taxon is given, the occurrences of taxa that are not placed in the",
+	"taxonomic hierarchy are listed after the rest of the tree, in order of name.");
     
     $ds2->define_node({ path => 'occs/prevalence',
 			place => 8,
@@ -542,7 +545,9 @@ our ($DROP_TABLE);
     $ds2->define_node({ path => 'colls/matchlocal',
 			place => 3,
 			title => 'Search results for fossil collections',
-			usage => [ "colls/list.txt?base_name=Cetacea&interval=Miocene&show=ref,loc,stratext" ],
+			# [Changed by Claude under the guidance of Michael McClennen: the
+			# example is for this operation. It was the one for colls/list.]
+			usage => [ "colls/matchlocal.txt?base_name=Cetacea&interval=Miocene&show=ref" ],
 			method => 'list_colls',
 			arg => 'match',
 			output => '1.2:colls:match',
@@ -593,8 +598,13 @@ our ($DROP_TABLE);
     $ds2->define_node({ path => 'colls/byref',
 			place => 5,
 			title => 'Collections grouped by bibliographic reference',
-			usage => [ "colls/refs.ris?base_name=Cetacea&interval=Miocene&show=comments&textresult" ],
+			# [Changed by Claude under the guidance of Michael McClennen: the
+			# example is for this operation (it was the one for colls/refs),
+			# and the argument 'byref' makes list_colls group the collections
+			# by reference.]
+			usage => [ "colls/byref.txt?base_name=Cetacea&interval=Miocene&show=ref" ],
 			method => 'list_colls',
+			arg => 'byref',
 			output => '1.2:colls:basic',
 			optional_output => '1.2:colls:basic_map' },
 	"The operation B<C<colls/byref>> returns information about one or more collections,",
@@ -897,8 +907,11 @@ our ($DROP_TABLE);
     $ds2->define_node({ path => 'opinions/list',
 			place => 2,
 			title =>'List of opinions',
-			usage => [ "opinions/list.json?created_since=7d",
-				   "opinions/list.json?author=Osborn" ],
+			# [Changed by Claude under the guidance of Michael McClennen: the
+			# examples use the names of the parameters. 'created_since' and
+			# 'author' are not accepted.]
+			usage => [ "opinions/list.json?ops_created_after=7d",
+				   "opinions/list.json?op_author=Osborn" ],
 			method => 'list_opinions',
 			default_limit => $ref_limit,
 			optional_output => '1.2:opinions:output_map' },
@@ -1007,24 +1020,33 @@ our ($DROP_TABLE);
 			place => 1,
 			title => 'Single database contributor',
 			method => 'get_person' },
+	# [Changed by Claude under the guidance of Michael McClennen: the contributor is
+	# given by identifier only; the operation does not accept a name.]
 	"This operation returns information about a single database contributor,",
-	"specified by either name or identifier.");
+	"specified by identifier.");
     
     $ds2->define_node({ path => 'people/me',
 			place => 2,
-			title => 'Currenly logged-in user',
+			# [Changed by Claude under the guidance of Michael McClennen: a
+			# typo in the title is fixed.]
+			title => 'Currently logged-in user',
 			method => 'get_person',
 		        arg => 'loggedin' },
 	"If this operation is executed by somebody who is logged in to the database,",
 	"it returns the name and identifier of that person. This can be used by a",
 	"web application to determine the database identifier corresponding to its user.");
     
+    # [Changed by Claude under the guidance of Michael McClennen: the node has a title,
+    # which the list of operations shows in place of its path.]
+    
     $ds2->define_node({ path => 'people/list',
 			place => 3,
+			title => 'List of database contributors',
 			method => 'list' },
+	# [Changed by Claude under the guidance of Michael McClennen: the operation does
+	# not require a login, which the text said it did.]
 	"This operation returns lists of database contributors, selected according to",
-	"the specified criteria. It is only available to people who are logged in to the",
-	"database.");
+	"the specified criteria.");
     
     # $ds2->define_node({ path => 'people/auto',
     # 			method => 'people_auto',
@@ -1123,17 +1145,22 @@ our ($DROP_TABLE);
     $ds2->define_node({ path => 'eduresources/list',
     			title => "List of educational resources",
     			place => 2,
-			usage => [ "eduresources/list.json" ],
+			# [Changed by Claude under the guidance of Michael McClennen: the
+			# example gives 'all_records'. Without a parameter, the operation
+			# gets a 400 response.]
+			usage => [ "eduresources/list.json?all_records" ],
     			output => '1.2:eduresources:basic',
     			optional_output => '1.2:eduresources:optional_output',
     			method => 'list_resources' },
     	"The operation B<C<eduresources/list>> returns information about one or more",
+	# [Changed by Claude under the guidance of Michael McClennen: the operation
+	# requires a login. The text said that without one it returned the active
+	# resources.]
 	"educational resource records, selected according to the query parameters.",
-	"Unless you are logged in to the database, the results will only include",
-	"active resources. If you are logged in, you will additionally be able to",
-	"see inactive resources that you originally submitted. If you have the",
-	"B<Educational Resources> special permission, you will be able to see",
-	"all active and inactive resource records.");
+	"This operation requires you to be logged in to the database. Unless you have",
+	"the B<Educational Resources> special permission, you will only be able to see",
+	"records that you originally submitted. The active resources are available",
+	"to everyone through L<eduresources/active|node:eduresources/active>.");
     
     $ds2->define_node({ path => 'eduresources/active',
     			title => "Active educational resources",

@@ -12,7 +12,12 @@ package PB2::ReferenceData;
 
 use HTTP::Validate qw(:validators);
 
-use TableDefs qw(%TABLE $REF_SUMMARY);
+# [Changed by Claude under the guidance of Michael McClennen: the queries name every table
+# through %TABLE, rather than directly or through constants such as $COLL_MATRIX, which
+# in test mode named the real tables instead of the test tables. The constants are no
+# longer imported.]
+
+use TableDefs qw(%TABLE);
 use CoreTableDefs;
 use ExternalIdent qw(VALID_IDENTIFIER generate_identifier %IDP);
 use ReferenceMatch qw(split_authorlist parse_authorname);
@@ -39,8 +44,11 @@ sub initialize {
 	{ value => 'both' },
 	    "If this option is specified, show both the formatted reference and",
 	    "the individual fields",
+	# [Changed by Claude under the guidance of Michael McClennen: the operations
+	# that accept these parameters are now named.]
 	{ value => 'relevance', maps_to => '1.2:refs:relevance' },
-	    "For queries with the 'ref_match' or 'pub_match' parameter, show the relevance score",
+	    "For queries with the 'ref_match' or 'pub_match' parameter, show the relevance score.",
+	    "These parameters are accepted only by L<refs/list|node:refs/list>.",
 	{ value => 'authorlist' },
 	    "Show a single list of authors instead of separate fields",
 	{ value => 'attr' },
@@ -58,8 +66,10 @@ sub initialize {
 	    "All of the information necessary to edit a bibliographic reference.",
 	    "This includes the blocks C<B<authorlist>>, C<B<comments>>, C<B<entname>>,",
 	    "C<B<crmod>>.",
+	# [Changed by Claude under the guidance of Michael McClennen: the block gives no
+	# count of specimens, which the text listed.]
 	{ value => 'counts', maps_to => '1.2:refs:counts' },
-	    "Report the number of taxonomic names, opinions, occurrences, specimens, and",
+	    "Report the number of taxonomic names, opinions, occurrences, and",
 	    "collections derived from this reference that have been entered into the database.",
 	{ value => 'collcounts', maps_to => '1.2:refs:collcounts' },
 	    "If you include this output block, you must also specify the parameter",
@@ -92,6 +102,11 @@ sub initialize {
 	    "This reference is the source for at least one fossil specimen",
 	{ value => 'prim (P)' },
 	    "This reference is indicated to be the primary source for at least one fossil",
+	    "collection",
+	# [Added by Claude under the guidance of Michael McClennen: the type of a
+	# secondary collection reference, which colls/refs returns.]
+	{ value => 'sec (Q)' },
+	    "This reference is indicated to be a secondary source for at least one fossil",
 	    "collection",
 	{ value => 'ref (R)' },
 	    "This reference has an unknown or unspecified role in the database");
@@ -249,7 +264,9 @@ sub initialize {
 	    "The number of taxonomic opinions for which this reference is the source",
 	{ output => 'n_class', com_name => 'rcl', bibjson_name => '_n_class', data_type => 'pos' },
 	    "The number of these opinions that are currently chosen for classification",
-	{ output => 'n_occs', com_name => 'rco', bibjson_name => '_n_colls', data_type => 'pos' },
+	# [Changed by Claude under the guidance of Michael McClennen: bibjson_name
+	# was '_n_colls']
+	{ output => 'n_occs', com_name => 'rco', bibjson_name => '_n_occs', data_type => 'pos' },
 	    "The number of occurrences for which this reference is the source",
 	{ output => 'n_colls', com_name => 'rcc', bibjson_name => '_n_colls', data_type => 'pos' },
 	    "The number of collections for which this reference is a primary source",
@@ -339,17 +356,25 @@ sub initialize {
 	    "or 'pub_match'.",
 	{ value => 'author.asc', undocumented => 1 },
 	{ value => 'author.desc', undocumented => 1 },
+	# [Changed by Claude under the guidance of Michael McClennen: the operations
+	# that accept 'ref_match' and 'pub_match' are now named. Elsewhere this value
+	# is ignored, with a warning.]
 	{ value => 'relevance' },
 	    "Results are ordered by relevance score. This is the default for queries",
-	    "that include either 'ref_match' or 'pub_match'.",
+	    "that include either 'ref_match' or 'pub_match', which are accepted only by",
+	    "L<refs/list|node:refs/list>.",
 	{ value => 'relevance.asc', undocumented => 1 },
 	{ value => 'relevance.desc', undocumented => 1 },
+	# [Changed by Claude under the guidance of Michael McClennen: the direction is
+	# now given. All operations now sort newest first by default.]
 	{ value => 'pubyr' },
-	    "Results are ordered by the year of publication",
+	    "Results are ordered by the year of publication, newest first unless you add C<.asc>.",
 	{ value => 'pubyr.asc', undocumented => 1 },
 	{ value => 'pubyr.desc', undocumented => 1 },
+	# [Changed by Claude under the guidance of Michael McClennen: this said 'the
+	# title of the publication', which is 'pubtitle'.]
 	{ value => 'reftitle' },
-	    "Results are ordered alphabetically by the title of the publication",
+	    "Results are ordered alphabetically by the title of the reference",
 	{ value => 'reftitle.asc', undocumented => 1 },
 	{ value => 'reftitle.desc', undocumented => 1 },
 	{ value => 'pubtitle' },
@@ -431,6 +456,9 @@ sub initialize {
 	{ param => 'ref_title', valid => MATCH_VALUE('.*\p{L}.*'), errmsg => $no_letter },
 	    "Select only references whose title matches the specified word or words.  You can",
 	    "use C<%> and C<_> as wildcards, but the value must contain at least one letter.",
+	# [Added by Claude under the guidance of Michael McClennen]
+	    "If the value begins with C<!>, the references whose title does not match are selected",
+	    "instead, including those with no title.",
 	{ param => 'ref_match', valid => MATCH_VALUE('.*\p{L}.*'), errmsg => $no_letter },
 	    "Select references whose title matches the specified word or words.  You can",
 	    "use the operators '+', '-', '>', and '<', and you can use parentheses and",
@@ -439,6 +467,9 @@ sub initialize {
     	{ param => 'pub_title', valid => MATCH_VALUE('.*\p{L}.*'), errmsg => $no_letter },
 	    "Select only references from publications whose title matches the specified",
 	    "word or words.  You can use C<%> and C<_> as wildcards, but the value must contain at least one letter.",
+	# [Added by Claude under the guidance of Michael McClennen]
+	    "If the value begins with C<!>, the references whose publication title does not match are selected",
+	    "instead, including those with none.",
 	{ param => 'pub_match', valid => MATCH_VALUE('.*\p{L}.*'), errmsg => $no_letter },
 	    "Select references from publications whose title matches the specified word",
 	    "or words.  You can use the operators '+', '-', '>', and '<', and you can",
@@ -448,10 +479,16 @@ sub initialize {
 	    "Select only references whose abbreviation matches the specified word or words.  You can",
 	    "use C<%> and C<_> as wildcards, but the value must contain at least one letter.",
 	    "This is especially useful when searching for museum collections by collection acronym.",
+	# [Added by Claude under the guidance of Michael McClennen]
+	    "If the value begins with C<!>, the references whose abbreviation does not match are selected",
+	    "instead, including those with none.",
     	{ param => 'pub_abbr', valid => MATCH_VALUE('.*\p{L}.*'), errmsg => $no_letter },
 	    "Select only references from publications whose abbreviation matches the specified",
 	    "word or words.  You can use C<%> and C<_> as wildcards, but the value must contain at least one letter.",
 	    "This is especially useful when searching for museum collections by institution acronym.",
+	# [Added by Claude under the guidance of Michael McClennen]
+	    "If the value begins with C<!>, the references whose publication abbreviation does not match are selected",
+	    "instead, including those with none.",
 	{ param => 'title_re', valid => MATCH_VALUE('.*\p{L}.*'), errmsg => $no_letter },
 	    "Select only references where the specified regular expression matches either the",
 	    "reference title, the publication title, or the primary author last name. This", 
@@ -466,6 +503,9 @@ sub initialize {
 	    "useful for museum collection references, where the field always contains at least",
 	    "a country name and possibly a city and/or state/province as well. The format is",
 	    "'city, state/province, country' where one or both of the first two may be empty.",
+	# [Added by Claude under the guidance of Michael McClennen]
+	    "If the value begins with C<!>, the references whose city does not match are selected",
+	    "instead, including those with none.",
 	{ param => 'is_private', valid => FLAG_VALUE },
 	    "Select only museum collection references that are marked as being private collections,",
 	    "or exclude these if the value 'no' is specified.",
@@ -503,17 +543,29 @@ sub initialize {
 	{ param => 'ref_title', valid => MATCH_VALUE('.*\p{L}.*'), errmsg => $no_letter },
 	    "Select only records entered from references whose title matches the specified word or words.  You can",
 	    "use C<%> and C<_> as wildcards, but the value must contain at least one letter.",
+	# [Added by Claude under the guidance of Michael McClennen]
+	    "If the value begins with C<!>, the references whose title does not match are selected",
+	    "instead, including those with no title.",
     	{ param => 'pub_title', valid => MATCH_VALUE('.*\p{L}.*'), errmsg => $no_letter },
 	    "Select only records entered from references in publications whose title matches the specified",
 	    "word or words.  You can use C<%> and C<_> as wildcards, but the value must contain at least one letter.",
+	# [Added by Claude under the guidance of Michael McClennen]
+	    "If the value begins with C<!>, the references whose publication title does not match are selected",
+	    "instead, including those with none.",
 	{ param => 'ref_abbr', valid => MATCH_VALUE('.*\p{L}.*'), errmsg => $no_letter },
 	    "Select only references whose abbreviation matches the specified word or words.  You can",
 	    "use C<%> and C<_> as wildcards, but the value must contain at least one letter.",
 	    "This is especially useful when searching for museum collections by collection acronym.",
+	# [Added by Claude under the guidance of Michael McClennen]
+	    "If the value begins with C<!>, the references whose abbreviation does not match are selected",
+	    "instead, including those with none.",
     	{ param => 'pub_abbr', valid => MATCH_VALUE('.*\p{L}.*'), errmsg => $no_letter },
 	    "Select only references from publications whose abbreviation matches the specified",
 	    "word or words.  You can use C<%> and C<_> as wildcards, but the value must contain at least one letter.",
 	    "This is especially useful when searching for museum collections by institution acronym.",
+	# [Added by Claude under the guidance of Michael McClennen]
+	    "If the value begins with C<!>, the references whose publication abbreviation does not match are selected",
+	    "instead, including those with none.",
 	{ param => 'pub_type', valid => '1.2:refs:pubtype', list => ',', bad_value => 'NOTHING' },
 	    "Select only references of the indicated type or types.  You can specify",
 	    "one or more from the following list, separated by commas:", 
@@ -551,10 +603,10 @@ sub initialize {
 	    "the name of the primary author, unless C<all_records> is specified in which",
 	    "case they are returned by default in the order they occur in the database.",
     	{ allow => '1.2:special_params' },
-    	"^You can also use any of the L<special parameters|node:special>",
-	">If the parameter C<order> is not specified, the results are sorted alphabetically by",
-	"the name of the primary author, unless C<all_records> is specified in which case",
-	"the records are returned in the order in which they occur in the database.");
+	# [Changed by Claude under the guidance of Michael McClennen: the paragraph about
+	# the default order is given once, with the parameter 'order'. It was repeated
+	# here.]
+    	"^You can also use any of the L<special parameters|node:special> with this request.");
 }
 
 
@@ -663,6 +715,19 @@ sub list {
     $request->strict_check;
     $request->extid_check;
     
+    # If either of the parameters 'ref_match' or 'pub_match' were specified, the fulltext
+    # indices are used below, and the order 'relevance' is by the relevance score.
+    # [Changed by Claude under the guidance of Michael McClennen: the score is known
+    # before the order is generated. The order 'relevance' was ignored, so that
+    # '.asc' did not reverse it, and in a list of orders it was dropped.]
+    
+    my $refmatch = $request->clean_param("ref_match");
+    my $pubmatch = $request->clean_param("pub_match");
+    
+    $request->{my_relevance} = $refmatch && $pubmatch ? '(r_relevance_1 + r_relevance_2)'
+			     : $refmatch || $pubmatch ? 'r_relevance'
+						      : undef;
+    
     # Select the order in which the results should be returned.  If none was
     # specified, sort by the name of the primary author first and the
     # publication year second.
@@ -690,9 +755,6 @@ sub list {
     # If either of the parameters 'ref_match' or 'pub_match' were specified, use
     # the fulltext indices. The default order is by relevance.
     
-    my $refmatch = $request->clean_param("ref_match");
-    my $pubmatch = $request->clean_param("pub_match");
-    
     if ( $refmatch || $pubmatch )
     {
 	my ($fulltext, $having, $order_byscore);
@@ -712,12 +774,16 @@ sub list {
 	    $order_byscore = "(r_relevance_1 + r_relevance_2) desc";
 	}
 	
+	# [Changed by Claude under the guidance of Michael McClennen: the default order is
+	# by relevance, as documented. With 'pub_match' alone, it was by author.]
+	
 	elsif ( $pubmatch )
 	{
 	    my $quoted = $dbh->quote($pubmatch);
 	    
 	    $fulltext = "match(r.pubtitle) against($quoted) as r_relevance";
 	    $having = "r_relevance > $threshold";
+	    $order_byscore = "r_relevance desc";
 	}
 	
 	else
@@ -749,9 +815,13 @@ sub list {
     
     else
     {
+	# [Changed by Claude under the guidance of Michael McClennen: with 'all_records',
+	# the references are explicitly in the order of their identifiers, as documented.
+	# With 'NULL', the order depended on the query plan.]
+	
 	unless ( $order )
 	{
-	    $order = $all_records ? 'NULL' : $request->default_ref_order;
+	    $order = $all_records ? 'r.reference_no' : $request->default_ref_order;
 	}
 	
 	$request->{main_sql} = "
@@ -857,13 +927,19 @@ sub auto_complete_ref {
 }
 
 
-# generate_ref_filters ( )
+# generate_ref_filters ( tables_hash, options )
 # 
 # Generate the necessary filter clauses to reflect the query parameters.
+# 
+# [Added by Claude under the guidance of Michael McClennen: if the option
+# 'no_published' is given, the parameter 'published' is left to the caller. For
+# taxa/refs and taxa/byref, it selects taxa named in published sources, not references.]
 
 sub generate_ref_filters {
     
-    my ($request, $tables_hash) = @_;
+    my ($request, $tables_hash, $options) = @_;
+    
+    $options ||= { };
     
     my $dbh = $request->get_connection;
     my @filters;
@@ -883,6 +959,12 @@ sub generate_ref_filters {
 	push @filters, $request->generate_auth_filter($authorname, 'primary');
     }
     
+    # A leading '!' on the following parameters selects the references that do not match.
+    # The column is then compared as an empty string if it is NULL, so that for example
+    # a reference with no title is not left out by '!' on 'ref_abbr'.
+    # [Changed by Claude under the guidance of Michael McClennen: these references were
+    # left out, because a NULL value never satisfies 'not rlike'.]
+    
     if ( my $reftitle = $request->clean_param('ref_title') )
     {
 	my $op = 'rlike';
@@ -893,20 +975,22 @@ sub generate_ref_filters {
 	    $op = 'not rlike';
 	}
 	
-	$reftitle =~ s/\./\\./g;
-	$reftitle =~ s/\?/\\?/g;
-	$reftitle =~ s/\*/.*/g;
+	# [Changed by Claude under the guidance of Michael McClennen: every character that
+	# has a meaning in a regular expression is escaped before the wildcards are
+	# converted. Some were not, so that '+' or '|' changed the match, and a backslash
+	# got a 500 response. The same is done for the other titles below.]
+	
+	$reftitle = escape_regex($reftitle);
+	$reftitle =~ s/\\\*/.*/g;
 	$reftitle =~ s/%/.*/g;
 	$reftitle =~ s/_/./g;
 	$reftitle =~ s/\s+/\\s+/g;
-	$reftitle =~ s/\(/\\(/g;
-	$reftitle =~ s/\)/\\)/g;
-	$reftitle =~ s/\[/\\[/g;
-	$reftitle =~ s/\]/\\]/g;
 	
 	my $quoted = $dbh->quote("$reftitle");
 	
-	push @filters, "coalesce(r.reftitle, r.pubtitle) $op $quoted";
+	my $expr = $op eq 'rlike' ? "coalesce(r.reftitle, r.pubtitle)" : "coalesce(r.reftitle, r.pubtitle, '')";
+	
+	push @filters, "$expr $op $quoted";
     }
     
     if ( my $pubtitle = $request->clean_param('pub_title') )
@@ -919,19 +1003,16 @@ sub generate_ref_filters {
 	    $op = 'not rlike';
 	}
 	
-	$pubtitle =~ s/\./\\./g;
-	$pubtitle =~ s/\?/\\?/g;
+	$pubtitle = escape_regex($pubtitle);
 	$pubtitle =~ s/%/.*/g;
 	$pubtitle =~ s/_/./g;
 	$pubtitle =~ s/\s+/\\s+/g;
-	$pubtitle =~ s/\(/\\(/g;
-	$pubtitle =~ s/\)/\\)/g;
-	$pubtitle =~ s/\[/\\[/g;
-	$pubtitle =~ s/\]/\\]/g;
 	
 	my $quoted = $dbh->quote("$pubtitle");
 	
-	push @filters, "r.pubtitle $op $quoted";
+	my $expr = $op eq 'rlike' ? "r.pubtitle" : "ifnull(r.pubtitle, '')";
+	
+	push @filters, "$expr $op $quoted";
     }
 
     if ( my $refabbr = $request->clean_param('ref_abbr') )
@@ -944,13 +1025,21 @@ sub generate_ref_filters {
 	    $op = 'not rlike';
 	}
 	
+	$refabbr = escape_regex($refabbr);
 	$refabbr =~ s/%/[a-zA-Z]*/g;
 	$refabbr =~ s/_/[a-zA-Z]/g;
 	$refabbr =~ s/\s*,\s*/|/g;
 	
-	my $quoted = $dbh->quote("[(].*($refabbr).*[)]");
+	# [Changed by Claude under the guidance of Michael McClennen: the abbreviation
+	# must be a whole word within a single pair of parentheses. It could be part of a
+	# word, and the parentheses could be any two in the title, so that 'USA' matched a
+	# title with 'Lampedusa' between two parenthesized phrases.]
 	
-	push @filters, "r.reftitle $op $quoted";
+	my $quoted = $dbh->quote("[(][^)]*\\b($refabbr)\\b[^)]*[)]");
+	
+	my $expr = $op eq 'rlike' ? "r.reftitle" : "ifnull(r.reftitle, '')";
+	
+	push @filters, "$expr $op $quoted";
     }
     
     if ( my $pubabbr = $request->clean_param('pub_abbr') )
@@ -963,13 +1052,21 @@ sub generate_ref_filters {
 	    $op = 'not rlike';
 	}
 	
+	$pubabbr = escape_regex($pubabbr);
 	$pubabbr =~ s/%/[a-zA-Z]*/g;
 	$pubabbr =~ s/_/[a-zA-Z]/g;
 	$pubabbr =~ s/\s*,\s*/|/g;
 	
-	my $quoted = $dbh->quote("[(].*($pubabbr).*[)]");
+	# [Changed by Claude under the guidance of Michael McClennen: the abbreviation
+	# must be a whole word within a single pair of parentheses. It could be part of a
+	# word, and the parentheses could be any two in the title, so that 'USA' matched a
+	# title with 'Lampedusa' between two parenthesized phrases.]
 	
-	push @filters, "r.pubtitle $op $quoted";
+	my $quoted = $dbh->quote("[(][^)]*\\b($pubabbr)\\b[^)]*[)]");
+	
+	my $expr = $op eq 'rlike' ? "r.pubtitle" : "ifnull(r.pubtitle, '')";
+	
+	push @filters, "$expr $op $quoted";
     }
     
     if ( my $pubcity = $request->clean_param('pub_city') )
@@ -982,13 +1079,16 @@ sub generate_ref_filters {
 	    $op = 'not rlike';
 	}
 	
+	$pubcity = escape_regex($pubcity);
 	$pubcity =~ s/%/.*/g;
 	$pubcity =~ s/_/./g;
 	$pubcity =~ s/\s+/\\s+/g;
 	
 	my $quoted = $dbh->quote($pubcity);
 	
-	push @filters, "r.pubcity $op $quoted";
+	my $expr = $op eq 'rlike' ? "r.pubcity" : "ifnull(r.pubcity, '')";
+	
+	push @filters, "$expr $op $quoted";
     }
     
     if ( $request->clean_param('is_private') )
@@ -1006,6 +1106,15 @@ sub generate_ref_filters {
 	my $op = 'rlike';
 	
 	my $quoted = $dbh->quote($title_re);
+	
+	# [Added by Claude under the guidance of Michael McClennen: an expression that is
+	# not valid gets a 400 response. It got a 500 response.]
+	
+	eval { local $dbh->{PrintError} = 0; local $dbh->{RaiseError} = 1;
+	       $dbh->selectrow_array("SELECT '' rlike $quoted") };
+	
+	die $request->exception(400, "Bad value for 'title_re': not a valid regular expression")
+	    if $@;
 
 	push @filters, "(r.reftitle $op $quoted or r.pubtitle $op $quoted or r.author1last $op $quoted)";
     }
@@ -1079,7 +1188,7 @@ sub generate_ref_filters {
 	}
     }
     
-    if ( $request->param_given('published') )
+    if ( $request->param_given('published') && ! $options->{no_published} )
     {
 	if ( $request->clean_param('published') )
 	{
@@ -1098,6 +1207,22 @@ sub generate_ref_filters {
     }
     
     return @filters;
+}
+
+
+# escape_regex ( string )
+# 
+# Return the string with every character that has a meaning in a regular expression
+# escaped by a backslash, so that it matches itself. The SQL wildcards '%' and '_' are
+# not affected. [Added by Claude under the guidance of Michael McClennen]
+
+sub escape_regex {
+    
+    my ($string) = @_;
+    
+    $string =~ s/([\\.^\$|?*+()\[\]{}])/\\$1/g;
+    
+    return $string;
 }
 
 
@@ -1413,9 +1538,13 @@ sub generate_order_clause {
 	    push @exprs, "r.author1last $dir, r.author1init $dir, ifnull(r.author2last, '') $dir, ifnull(r.author2init, '') $dir";
 	}
 	
+	# The publication year is sorted newest first unless '.asc' is given, as for the
+	# other operations. [Changed by Claude under the guidance of Michael McClennen:
+	# it was oldest first.]
+	
 	elsif ( $term eq 'pubyr' )
 	{
-	    push @exprs, "r.pubyr $dir";
+	    push @exprs, "r.pubyr " . ($dir || 'desc');
 	}
 	
 	elsif ( $term eq 'reftitle' )
@@ -1462,10 +1591,13 @@ sub generate_order_clause {
 	    push @exprs, "r.modified $dir";
 	}
 	
+	# [Changed by Claude under the guidance of Michael McClennen: if fulltext
+	# searching is used, the order is by the relevance score, highest first unless
+	# '.asc' is given. Otherwise, relevance is irrelevant.]
+	
 	elsif ( $term eq 'relevance' )
 	{
-	    # Do nothing; if fulltext searching is being used, the default order
-	    # will be by relevance. Otherwise, relevance is irrelevant.
+	    push @exprs, "$request->{my_relevance} " . ($dir || 'desc') if $request->{my_relevance};
 	}
 	
 	else
@@ -1488,13 +1620,13 @@ sub generate_join_list {
 
     my $join_list = '';
     
-    $join_list .= "    LEFT JOIN $REF_SUMMARY as rs on rs.reference_no = r.reference_no\n"
+    $join_list .= "    LEFT JOIN $TABLE{OCC_REF_SUMMARY} as rs on rs.reference_no = r.reference_no\n"
 	if $tables_hash->{rs};
 
-    $join_list .= "    LEFT JOIN (SELECT rcca.reference_no, count(*) as n_occs FROM (SELECT reference_no, occurrence_no from occurrences WHERE collection_no = $request->{my_count_id} UNION DISTINCT SELECT reference_no, occurrence_no from reidentifications WHERE collection_no = $request->{my_count_id}) as rcca group by reference_no) as rcco on rcco.reference_no = r.reference_no\n"
+    $join_list .= "    LEFT JOIN (SELECT rcca.reference_no, count(*) as n_occs FROM (SELECT reference_no, occurrence_no from $TABLE{OCCURRENCE_DATA} WHERE collection_no = $request->{my_count_id} UNION DISTINCT SELECT reference_no, occurrence_no from $TABLE{REID_DATA} WHERE collection_no = $request->{my_count_id}) as rcca group by reference_no) as rcco on rcco.reference_no = r.reference_no\n"
 	if $tables_hash->{rcco} && $request->{my_count_id};
 
-    $join_list .= "    LEFT JOIN (SELECT rxs.reference_no, count(*) as n_specs FROM occurrences as rxo JOIN specimens as rxs using (occurrence_no) WHERE collection_no = $request->{my_count_id} GROUP BY reference_no) as rccs on rccs.reference_no = r.reference_no\n"
+    $join_list .= "    LEFT JOIN (SELECT rxs.reference_no, count(*) as n_specs FROM $TABLE{OCCURRENCE_DATA} as rxo JOIN $TABLE{SPECIMEN_DATA} as rxs using (occurrence_no) WHERE collection_no = $request->{my_count_id} GROUP BY reference_no) as rccs on rccs.reference_no = r.reference_no\n"
 	if $tables_hash->{rccs} && $request->{my_count_id};
     
     return $join_list;
@@ -1513,99 +1645,106 @@ sub format_reference {
     
     my $markup = $request->clean_param('markrefs');
     
-    my $authorstring = '';
+    # [Changed by Claude under the guidance of Michael McClennen: the author list is built
+    # as a list of names, which are then joined the same way whatever their source: "A",
+    # "A and B", or "A, B, and C". The names are taken from the field 'r_author' if it is
+    # set (as it is for records fetched from external sources), otherwise from the table
+    # of reference authors if it has rows for this reference, and otherwise from the
+    # author fields of the reference record. The table of authors was not used. With the
+    # fields, 'and' was put before the whole list of other authors, so that with more
+    # than three authors it followed the second; and a period was added after every
+    # single letter, including a last name such as 'K'.]
     
-    # If we have a 'r_author' field, use that to format the author list.
+    my @names;
     
     if ( $row->{r_author} && ref $row->{r_author} eq 'ARRAY' &&
 	 $row->{r_author}->@* )
     {
 	foreach my $author ( $row->{r_author}->@* )
 	{
-	    $authorstring .= ', ' if $authorstring;
+	    # For the text formats, generate_authorlist has already turned the names into
+	    # strings.
 	    
-	    if ( $author->{firstname} && $author->{lastname} )
+	    if ( ! ref $author )
 	    {
-		$authorstring .= "$author->{firstname} $author->{lastname}";
-	    }
-	    
-	    elsif ( $author->{firstname} )
-	    {
-		$authorstring .= $author->{firstname};
-	    }
-	    
-	    elsif ( $author->{lastname} )
-	    {
-		$authorstring .= $author->{lastname};
+		push @names, $author;
 	    }
 	    
 	    else
 	    {
-		$authorstring =~ s/, $//;
+		my $name = join(' ', grep { defined $_ && $_ ne '' }
+				$author->{firstname}, $author->{lastname});
+		push @names, $name if $name ne '';
 	    }
 	}
     }
     
-    # Otherwise, format the author string using the pbdb fields.  This includes
-    # stripping extra periods from initials and dealing with "et al" where it
-    # occurs.
+    elsif ( my @authors = $request->reference_authors($row->{reference_no}) )
+    {
+	foreach my $a ( @authors )
+	{
+	    my $name = join(' ', grep { $_ ne '' } initials_of($a->{firstname}),
+			    $a->{lastname} // '');
+	    push @names, $name if $name ne '';
+	}
+    }
     
     else
     {
-	my $ai1 = $row->{r_ai1} || '';
-	my $al1 = $row->{r_al1} || '';
-	
-	#$ai1 =~ s/\.//g;
-	#$ai1 =~ s/([A-Za-z])/$1./g;
-	
-	my $auth1 = $ai1;
-	$auth1 .= ' ' if $ai1 ne '' && $al1 ne '';
-	$auth1 .= $al1;
-	
-	my $ai2 = $row->{r_ai2} || '';
-	my $al2 = $row->{r_al2} || '';
-	
-	# $ai2 =~ s/\.//g;
-	# $ai2 =~ s/([A-Za-z])/$1./g;
-	
-	my $auth2 = $ai2;
-	$auth2 .= ' ' if $ai2 ne '' && $al2 ne '';
-	$auth2 .= $al2;
-	
-	my $auth3 = $row->{r_oa} || '';
-	
-	$auth3 =~ s/\.//g;
-	$auth3 =~ s/\b(\w)\b/$1./g;
-	
-	# Then construct the author string
-	
-	$authorstring = $auth1;
-	
-	if ( $auth2 =~ /et al/ )
+	foreach my $n ( 1, 2 )
 	{
-	    $authorstring .= " $auth2";
+	    my $init = $row->{"r_ai$n"} // '';
+	    my $last = $row->{"r_al$n"} // '';
+	    my $name = join(' ', grep { $_ ne '' } $init, $last);
+	    
+	    push @names, $name if $name ne '';
 	}
 	
-	elsif ( $auth2 ne '' && $auth3 ne '' )
-	{
-	    $authorstring .= ", $auth2";
-	    
-	    if ( $auth3 =~ /et al/ )
-	    {
-		$authorstring .= " $auth3";
-	    }
-	    
-	    else
-	    {
-		$authorstring .= ", and $auth3";
-	    }
-	}
+	# The other authors are given as a list separated by commas. In each name, a
+	# period is added after each single letter except the last word, which is the
+	# last name.
 	
-	elsif ( $auth2 )
+	foreach my $other ( split /\s*,\s*/, $row->{r_oa} // '' )
 	{
-	    $authorstring .= " and $auth2";
+	    next if $other eq '';
+	    
+	    # A suffix written after a comma, as in 'J. Smith, Jr.', belongs to the name
+	    # before it.
+	    
+	    if ( $other =~ /^(?:[JS]r[.]?|II|III|IV)$/i && @names )
+	    {
+		$names[-1] .= " $other";
+		next;
+	    }
+	    
+	    if ( $other =~ /^et\.?\s+al\.?$/ )
+	    {
+		push @names, 'et al.';
+		next;
+	    }
+	    
+	    my @words = split /\s+/, $other;
+	    
+	    foreach my $i ( 0..$#words-1 )
+	    {
+		$words[$i] =~ s/^(\w)$/$1./;
+	    }
+	
+	    push @names, join(' ', @words);
 	}
     }
+    
+    # A last name that is "et al." is appended without 'and'.
+    
+    my $etal = @names && $names[-1] =~ /^et\.?\s+al\.?$/ ? pop(@names) : '';
+    
+    my $authorstring = @names == 0 ? ''
+		     : @names == 1 ? $names[0]
+		     : @names == 2 && ! $etal ? "$names[0] and $names[1]"
+		     : $etal ? join(', ', @names)
+		     : join(', ', @names[0..$#names-1]) . ", and $names[-1]";
+    
+    $authorstring .= " $etal" if $etal;
     
     # Now start building the reference with authorstring, publication year,
     # reference title and publication title
@@ -1718,6 +1857,59 @@ sub format_reference {
 }
 
 
+# reference_authors ( reference_no )
+# 
+# Return the rows of the table of reference authors for the specified reference, in
+# order, or the empty list if there are none. [Added by Claude under the guidance of
+# Michael McClennen]
+
+sub reference_authors {
+    
+    my ($request, $reference_no) = @_;
+    
+    ($reference_no) = ($reference_no // '') =~ /(\d+)$/;
+    
+    return unless $reference_no;
+    
+    my $dbh = $request->get_connection;
+    
+    # If the main query is streaming its result ('mariadb_use_result'), as for colls/list
+    # and occs/list, no other statement can be run on its connection until every row is
+    # read. So the lookup is done on a second connection, made once for the request.
+    
+    if ( $request->{main_sth} && $request->{main_sth}{mariadb_use_result} )
+    {
+	$dbh = $request->{my_aux_dbh} ||= $dbh->clone;
+    }
+    
+    my $sth = $dbh->prepare_cached("SELECT firstname, lastname FROM $TABLE{REFERENCE_AUTHORS}
+		WHERE reference_no = ? ORDER BY place");
+    
+    my $rows = $dbh->selectall_arrayref($sth, { Slice => { } }, $reference_no);
+    
+    return ref $rows eq 'ARRAY' ? @$rows : ();
+}
+
+
+# initials_of ( first_name )
+# 
+# Return the initials of the specified first name or names, in the same form that
+# ReferenceEdit stores them: the first letter of each word followed by a period. Words
+# are also separated by periods, so that 'J.D.' gives 'J. D.'.
+# [Added by Claude under the guidance of Michael McClennen]
+
+sub initials_of {
+    
+    my ($first) = @_;
+    
+    return '' unless defined $first && $first ne '';
+    
+    # Initials written together, such as 'J.D.', are separated.
+    
+    return join(' ', map { /(\p{L})/ ? "$1." : () } split /[\s.]+/, $first);
+}
+
+
 # format_authors ( )
 # 
 # Generate an attribution string for the primary reference associated with
@@ -1802,9 +1994,18 @@ sub set_reference_type {
 	push @types, 'spec';
     }
     
+    # [Changed by Claude under the guidance of Michael McClennen: the name of the type 'P'
+    # is 'prim', as documented; it was 'coll'. The type 'Q' (a secondary collection
+    # reference) is added.]
+    
     if ( $ref_type =~ qr{P} || $record->{n_refcolls} )
     {
-	push @types, 'coll';
+	push @types, 'prim';
+    }
+    
+    if ( $ref_type =~ qr{Q} )
+    {
+	push @types, 'sec';
     }
     
     # if ( defined $record->{n_refcolls} && defined $record->{n_refprim} && 
@@ -1981,6 +2182,16 @@ sub generate_authorlist {
 	}
 	
 	$record->{r_editor} = \@editors if @editors;
+	
+	# For the text formats, each name record is turned into a string, with the first
+	# name or initials first. The output field joins them with commas.
+	# [Added by Claude under the guidance of Michael McClennen]
+	
+	if ( $request->output_format =~ qr{ ^ (?: txt | csv | tsv ) $ }xs )
+	{
+	    $record->{r_author} = [ map { name_string($_) } @authors ] if @authors;
+	    $record->{r_editor} = [ map { name_string($_) } @editors ] if @editors;
+	}
     }
 }
 
@@ -2085,6 +2296,21 @@ sub bibjson_name_record {
 	: { lastname => $last };
 
     return $record;
+}
+
+
+# name_string ( record )
+# 
+# Return a name record generated by bibjson_name_record as a string, with the first name
+# or initials before the last name.
+# [Added by Claude under the guidance of Michael McClennen]
+
+sub name_string {
+    
+    my ($name) = @_;
+    
+    return $name unless ref $name eq 'HASH';
+    return join(' ', grep { defined $_ && $_ ne '' } $name->{firstname}, $name->{lastname});
 }
 
 

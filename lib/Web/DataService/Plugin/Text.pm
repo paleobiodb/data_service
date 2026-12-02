@@ -353,8 +353,11 @@ sub csv_clean {
     
     # Turn any numeric character references into actual Unicode characters.
     # The database does contain some of these.
+    # [Changed by Claude under the guidance of Michael McClennen: the whole number is
+    # captured. Only its last digit was, so that '&#233;' became a control character,
+    # which was then deleted.]
     
-    $string =~ s/&\#(\d)+;/pack("U", $1)/eg;
+    $string =~ s/&\#(\d+);/pack("U", $1)/eg;
     
     # Next, double all quotes and textify whitespace control characters
     
@@ -387,14 +390,22 @@ sub tsv_clean {
     # Do a quick check for okay characters.  If there's nothing exotic, just
     # return the value as-is.
     
-    return $string unless $string =~ /^[a-zA-Z0-9 _.,;:<>-]/;
+    # [Changed by Claude under the guidance of Michael McClennen: the check is for any
+    # other character. It was for an ordinary first character, so that a value starting
+    # with any other character, such as a quote, was returned with its line breaks and
+    # tabs, which split the record across lines.]
+    
+    return $string unless $string =~ /[^a-zA-Z0-9 _.,;:<>-]/;
     
     # Otherwise, we need to do some longer processing.
     
     # Turn any numeric character references into actual Unicode characters.
     # The database does contain some of these.
+    # [Changed by Claude under the guidance of Michael McClennen: the whole number is
+    # captured. Only its last digit was, so that '&#233;' became a control character,
+    # which was then deleted.]
     
-    $string =~ s/&\#(\d)+;/pack("U", $1)/eg;
+    $string =~ s/&\#(\d+);/pack("U", $1)/eg;
     
     # Next, textify whitespace control characters
     

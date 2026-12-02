@@ -16,6 +16,8 @@ use Carp qw(carp croak);
 
 use CoreFunction qw(connectDB configData);
 use Taxonomy;
+use TableDefs qw(%TABLE);	# [Added by Claude under the guidance of Michael McClennen:
+				# the Taxonomy object holds table specifiers]
 
 use Data::Dumper;
 
@@ -78,12 +80,12 @@ my $NAME5b = 'Diracodon';
 my $ID5b = '52992';
 
 
-my $TREE_TABLE = $taxonomy->{TREE_TABLE};
-my $AUTH_TABLE = $taxonomy->{AUTH_TABLE};
-my $ATTRS_TABLE = $taxonomy->{ATTRS_TABLE};
-my $INTS_TABLE = $taxonomy->{INTS_TABLE};
-my $COUNTS_TABLE = $taxonomy->{COUNTS_TABLE};
-my $REFS_TABLE = $taxonomy->{REFS_TABLE};
+my $TREE_TABLE = $TABLE{$taxonomy->{TREE_TABLE}};
+my $AUTH_TABLE = $TABLE{$taxonomy->{AUTH_TABLE}};
+my $ATTRS_TABLE = $TABLE{$taxonomy->{ATTRS_TABLE}};
+my $INTS_TABLE = $TABLE{$taxonomy->{INTS_TABLE}};
+my $COUNTS_TABLE = $TABLE{$taxonomy->{COUNTS_TABLE}};
+my $REFS_TABLE = $TABLE{$taxonomy->{REFS_TABLE}};
 
 # my (%SIMPLE_T, %SIMPLE_A, %DATA_T, %DATA_A);
 # my (%LINK, %APP, %ATTR, %PARENT, %SIZE, %PHYLO, %COUNTS, %CRMOD);
@@ -597,7 +599,10 @@ subtest 'list_refs order' => sub {
     check_order($taxonomy, \@t1a, 'r_al1', 'str', 'asc') or fail('order author default');
     check_order($taxonomy, \@t1b, 'r_al1', 'str', 'desc') or fail('order author desc');
     
-    check_order($taxonomy, \@t2a, 'r_pubyr', 'num', 'asc') or fail('order pubyr default');
+    # [Changed by Claude under the guidance of Michael McClennen: the default is now
+    # newest first, as in every operation.]
+    
+    check_order($taxonomy, \@t2a, 'r_pubyr', 'num', 'desc') or fail('order pubyr default');
     check_order($taxonomy, \@t2b, 'r_pubyr', 'num', 'asc') or fail('order pubyr asc');
     check_order($taxonomy, \@t2c, 'r_pubyr', 'num', 'desc') or fail('order pubyr desc');
     

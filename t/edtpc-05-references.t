@@ -25,7 +25,8 @@ use TableDefs qw(%TABLE original_table_name);
 use EDTPCTest;
 use PBDBTester;
 use EditTester qw(ok_new_edt ok_commit ok_failed_commit ok_has_one_condition ok_has_condition
-		  clear_table sql_command sql_fetchrow ok_found_record ok_no_record);
+		  clear_table sql_command sql_fetchrow ok_found_record ok_no_record
+		  ok_no_conditions);
 
 
 # Establish the tester and select the test tables.
@@ -202,12 +203,29 @@ subtest 'required fields and names' => sub {
     
     $edt = ok_new_edt(class => 'ReferenceEdit', permission => perm('ENTERER'));
     
-    $edt->insert_record('REFERENCE_DATA', { %ARTICLE, reftitle => 'Empty name',
-					    authors => 'Smith, J.; X' });
+    # [Changed by Claude under the guidance of Michael McClennen: a last name needs one
+    # letter, as the message says, so the name here has none. A last name of one capital
+    # letter is accepted, with no caution about capitalization.]
     
-    ok_failed_commit("an author whose last name has only one letter was rejected");
+    $edt->insert_record('REFERENCE_DATA', { %ARTICLE, reftitle => 'Empty name',
+					    authors => 'Smith, J.; 123' });
+    
+    ok_failed_commit("an author whose last name has no letter was rejected");
     
     ok_has_one_condition('E_NAME_EMPTY', "the empty name was reported");
+    
+    $edt = ok_new_edt(class => 'ReferenceEdit', permission => perm('ENTERER'));
+    
+    $edt->insert_record('REFERENCE_DATA', { %ARTICLE, reftitle => 'One-letter name',
+					    authors => 'Smith, J.; K, Prasanna',
+					    editors => 'K., Prasanna' });
+    
+    ok_commit("an author and an editor whose last name is one letter were accepted");
+    
+    ok_no_conditions("with no conditions");
+    
+    ok_found_record('REFERENCE_DATA', "reftitle = 'One-letter name' and author2last = 'K'",
+		    "the last name was stored");
     
     $edt = ok_new_edt(class => 'ReferenceEdit', permission => perm('ENTERER'));
     

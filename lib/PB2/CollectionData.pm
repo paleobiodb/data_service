@@ -17,9 +17,12 @@ package PB2::CollectionData;
 
 use HTTP::Validate qw(:validators);
 
-use TableDefs qw(%TABLE $COLL_MATRIX $COLL_BINS $COLL_LITH $COLL_STRATA $COUNTRY_MAP
-		 $PALEOCOORDS $GEOPLATES $INTERVAL_DATA $SCALE_MAP $INTERVAL_MAP
-		 $INTERVAL_BUFFER $PVL_MATRIX $BIN_LOC);
+# [Changed by Claude under the guidance of Michael McClennen: the queries in this module
+# name every table through %TABLE. Some named them directly, or through constants such
+# as $COLL_MATRIX, so that in test mode they read the real tables instead of the test
+# tables. The constants are no longer imported.]
+
+use TableDefs qw(%TABLE);
 use CoreTableDefs;
 use ExternalIdent qw(generate_identifier %IDP %IDRE VALID_IDENTIFIER);
 use IntervalBase qw(ts_defined ts_record ts_boundary_list ts_boundary_name);
@@ -325,7 +328,10 @@ sub initialize {
 	    "on which it will become so.",
 	{ output => 'release_date', com_name => 'rlds', if_block => 'edit' },
 	    "The release date stored for this collection, interpreted for editing",
-	{ output => 'formation', com_name => 'sfm', not_block => 'strat' },
+	# [Changed by Claude under the guidance of Michael McClennen: 'not_block' names
+	# the block, which is also set when another block includes it. With the key
+	# 'strat', the field was output twice with 'show=full' or 'show=stratext'.]
+	{ output => 'formation', com_name => 'sfm', not_block => '1.2:colls:strat' },
 	    "The formation in which the collection was found",
 	{ output => 'lng', dwc_name => 'decimalLongitude', com_name => 'lng', data_type => 'dec' },
 	    "The longitude at which the collection is located (in degrees)",
@@ -419,9 +425,12 @@ sub initialize {
 	{ set => '*', code => \&fixTimeOutput },
 	{ output => 'country', com_name => 'cou' },
 	    "The country in which the collection is located.",
-	{ output => 'state', com_name => 'stp' },
+	# [Changed by Claude under the guidance of Michael McClennen: 'state' and 'county'
+	# are left out with the block 'loc', which outputs them too. They were output
+	# twice.]
+	{ output => 'state', com_name => 'stp', not_block => '1.2:colls:loc' },
 	    "The state or province in which the collection is located, if specified.",
-	{ output => 'county', com_name => 'cny' },
+	{ output => 'county', com_name => 'cny', not_block => '1.2:colls:loc' },
 	    "The county or region in which the collection is located, if specified.",
 	{ set => 'distance', from => 'distance', code => \&process_distance },
 	{ output => 'distance', com_name => 'dst' },
@@ -437,7 +446,9 @@ sub initialize {
 	    "The year in which the primary bibliographic reference for this collection",
 	    "was published",
 	{ set => '*', code => \&PB2::CommonData::process_entnames },
-	{ output => 'authorizer', com_name => 'ath' },
+	# [Changed by Claude under the guidance of Michael McClennen: left out with the
+	# block 'entname', which outputs it too. It was output twice.]
+	{ output => 'authorizer', com_name => 'ath', not_block => '1.2:common:entname' },
 	    "The name of the person who authorized the entry of this record",
 	{ set => '*', code => \&process_coll_ids });
     
@@ -637,7 +648,10 @@ sub initialize {
     
     $ds->define_block('1.2:colls:prot' =>
 	{ select => ['c.cc', 'c.protected'] },
-	{ output => 'cc', com_name => 'cc2', not_block => 'loc' },
+	# [Changed by Claude under the guidance of Michael McClennen: 'not_block' names
+	# the block, as above. With the key 'loc', the field was output twice with
+	# 'show=full'.]
+	{ output => 'cc', com_name => 'cc2', not_block => '1.2:colls:loc' },
 	    "The country in which the collection is located, encoded as",
 	    "L<ISO-3166-1 alpha-2|https://en.wikipedia.org/wiki/ISO_3166-1_alpha-2>",
 	{ output => 'protected', com_name => 'ptd' },
@@ -977,10 +991,14 @@ sub initialize {
 	    "The number of fossil occurrences in the database that are associated with this stratum.",
 	    "The above note about geographic area selection also applies.");
     
+    # [Changed by Claude under the guidance of Michael McClennen: 'max_ma' is the greatest
+    # early age. It was the least, so that occs/strata gave the early bound of the
+    # youngest collection.]
+    
     $ds->define_block('1.2:strata:occs' =>
 	{ select => ['count(distinct c.collection_no) as n_colls',
 		     'count(*) as n_occs', 'cs.grp', 'cs.formation', 'cs.member',
-		     'min(c.early_age) as max_ma', 'min(c.late_age) as min_ma',
+		     'max(c.early_age) as max_ma', 'min(c.late_age) as min_ma',
 		     'group_concat(distinct cs.cc) as cc_list',
 		     'group_concat(distinct cs.lithology) as lithology'],
 	  tables => [ 'cs' ] },
@@ -1034,7 +1052,10 @@ sub initialize {
     # 	    "occurrences in this stratum lie, from the Scotese model.");
     
     $ds->define_block('1.2:strata:auto' =>
-	{ select => [ 'name', 'rank', 'n_colls', 'n_occs', 
+	# [Changed by Claude under the guidance of Michael McClennen: the counts are added
+	# up over the countries, which have a row each. One country's counts were
+	# reported.]
+	{ select => [ 'name', 'rank', 'sum(n_colls) as n_colls', 'sum(n_occs) as n_occs',
 		      'group_concat(distinct cc) as cc_list' ] },
 	{ output => 'record_type', com_name => 'typ', value => 'str' },
 	    "The type of this record: 'str' for a stratum",
@@ -1107,6 +1128,18 @@ sub initialize {
 	{ value => 'ref.desc', undocumented => 1 },
 	{ value => 'ref' },
 	    "Results are ordered by reference identifier, lowest to highest unless you add C<.desc>",
+	# [Added by Claude under the guidance of Michael McClennen: 'max_ma' and 'min_ma',
+	# as for occurrences. The collections app sends them, and got a 400 response.]
+	{ value => 'max_ma.asc', undocumented => 1 },
+	{ value => 'max_ma.desc', undocumented => 1 },
+	{ value => 'max_ma' },
+	    "Results are ordered chronologically by early age bound, oldest to youngest unless",
+	    "you add C<.asc>. This is the same as B<C<earlyage>>.",
+	{ value => 'min_ma.asc', undocumented => 1 },
+	{ value => 'min_ma.desc', undocumented => 1 },
+	{ value => 'min_ma' },
+	    "Results are ordered chronologically by late age bound, oldest to youngest unless",
+	    "you add C<.asc>. This is the same as B<C<lateage>>.",
 	{ value => 'earlyage.asc', undocumented => 1 },
 	{ value => 'earlyage.desc', undocumented => 1 },
 	{ value => 'earlyage' },
@@ -1508,8 +1541,11 @@ sub initialize {
 	    "Return only records based on published sources, if the value C<YES> is given for this",
 	    "parameter. If the value C<NO> is given, return only records based on unpublished data.",
 	{ param => 'strat', valid => ANY_VALUE, list => ',' },
+	    # [Changed by Claude under the guidance of Michael McClennen: the text says
+	    # that a name may match any part of a stratum name.]
 	    "Return only records that fall within the named geological stratum or strata.  You",
-	    "may specify more than one, separated by commas.  Names may include the standard",
+	    "may specify more than one, separated by commas.  A name may match any part of a",
+	    "stratum name.  Names may include the standard",
 	    "SQL wildcards C<%> and C<_>, and may be followed by any of",
 	    "'fm', 'gp', 'mbr'.  If none of these suffixes is given, then all matching",
 	    "stratigraphic names will be selected.  If the parameter value begins with C<!>,",
@@ -1567,7 +1603,13 @@ sub initialize {
 	  alias => ['occurrence_id', 'occurrence_no'] },
 	    "A comma-separated list of occurrence identifiers.  The collections associated with the",
 	    "specified occurrences are selected, provided they satisfy the other parameters given",
-	    "with this request.");
+	    "with this request.",
+	# [Added by Claude under the guidance of Michael McClennen]
+	{ param => 'any_ref_id', valid => VALID_IDENTIFIER('REF'), list => ',', bad_value => '0' },
+	    "A comma-separated list of reference identifiers.  The collections for which any of",
+	    "these is the primary reference or a secondary reference are selected, provided they",
+	    "satisfy the other parameters given with this request.  The parameter B<C<ref_id>>",
+	    "selects only by the primary reference.");
 
     $ds->define_ruleset('1.2:colls:metadata' => 
 	{ param => 'metadata', valid => \&coll_metadata_value, multiple => 1 },
@@ -1575,10 +1617,15 @@ sub initialize {
 	    "following forms: C<field_name:pattern>, C<field_name!:pattern>,",
 	    "C<field_name~pattern>, or C<field_name!~pattern>,",
 	    "where C<field_name> is the name of a collection metadata field.", 
-	    "If the separator is ':', the pattern may contain the wildcards C<%> and C<_>.",
+	    "If the separator is ':', the pattern may contain the wildcards C<%> and C<_>,",
+	    "and it may match any part of the field.",
+	    # [Changed by Claude under the guidance of Michael McClennen: the pattern
+	    # matches any part of the field, and a negated comparison also selects empty
+	    # fields.]
 	    "If it is '~', then the C<rlike> operator is used and the pattern is interpreted",
 	    "as a regular expression (PCRE). If C<!> is present then the comparison is",
-	    "negated. Only collections which match all of the specified critera are returned."),
+	    "negated, and collections in which the field is empty are also selected. Only",
+	    "collections which match all of the specified criteria are returned."),
 
     $ds->define_ruleset('1.2:colls:all_records' =>
 	{ param => 'all_records', valid => FLAG_VALUE },
@@ -1671,9 +1718,9 @@ sub initialize {
 	{ allow => '1.2:colls:selector' },
    	{ allow => '1.2:main_selector' },
 	{ allow => '1.2:colls:metadata' },
+	# [Changed by Claude under the guidance of Michael McClennen: this operation does
+	# not accept 'all_records', which the text below mentioned.]
 	">>The following parameters can be used to filter the selection.",
-	"If you wish to use one of them and have not specified any of the selection parameters",
-	"listed above, use B<C<all_records>>.",
 	{ allow => '1.2:common:select_colls_crmod' },
 	{ allow => '1.2:common:select_colls_ent' },
 	{ allow => '1.2:common:select_occs_crmod' },
@@ -1753,10 +1800,12 @@ sub initialize {
 	{ optional => 'order', valid => '1.2:colls:order', split => ',' },
 	    "Specifies the order in which the results are returned.  You can specify multiple values",
 	    "separated by commas, and each value may be appended with C<.asc> or C<.desc>.  If this",
-	    "parameter is not given, the returned collections are ordered by reference.  If",
-	    "B<C<all_records>> is specified, the references will be sorted in the order they were",
-	    "entered in the database.  Otherwise, they will be sorted by default by the name of the",
-	    "first and second author.  Accepted values include:",
+	    "parameter is not given, the returned collections are grouped by reference, in the",
+	    "order of the reference identifiers, and the collections from each reference are",
+	    "ordered by identifier.  Accepted values include:",
+	    # [Changed by Claude under the guidance of Michael McClennen: the text
+	    # describes the order that is used. It said that the references were ordered
+	    # by author unless 'all_records' was given.]
     	{ allow => '1.2:special_params' },
 	"^You can also use any of the L<special parameters|node:special> with this request");
     
@@ -1767,10 +1816,12 @@ sub initialize {
 	">>The following parameter lets you select which type of reference you want.",
 	{ optional => 'ref_type', valid => '1.2:colls:refselect', alias => 'select' },
 	    "By default, only primary collection references are returned, so that the",
-	    "output of this operation can be matched with the B<C<colls/byref> operation.",
+	    "output of this operation can be matched with the B<C<colls/byref>> operation.",
 	    "Accepted values include:",
+	# [Changed by Claude under the guidance of Michael McClennen: two typos are fixed
+	# in the text, a missing '>' in the link to colls/byref and "elected".]
         ">>The following parameters can be used to retrieve the references associated with",
-	"collections elected by a variety of criteria.  Except as noted below, you may use",
+	"collections selected by a variety of criteria.  Except as noted below, you may use",
 	"these in any combination. These parameters can all be used to select either occurrences,",
 	"collections, or associated references. The taxonomic parameters select all collections",
 	"that contain at least one matching occurrence.",
@@ -1840,8 +1891,13 @@ sub initialize {
     $ds->define_ruleset('1.2:strata:selector' =>
 	{ param => 'all_records', valid => FLAG_VALUE },
 	    "Return all stratum names known to the database.",
+	# [Changed by Claude under the guidance of Michael McClennen: the text says how
+	# names are matched.]
 	{ param => 'name', valid => ANY_VALUE, list => ',' },
-	    "A full or partial name.  You can use % and _ as wildcards.",
+	    "A full or partial name, which may match any part of a stratum name.  You can use",
+	    "% and _ as wildcards, and you may specify more than one name, separated by",
+	    "commas.  A name may be followed by 'fm', 'gp', or 'mbr' to select only strata of",
+	    "that rank.",
 	{ optional => 'rank', valid => ENUM_VALUE('formation','group','member') },
 	    "Return only strata of the specified rank: formation, group or member",
 	{ param => 'lngmin', valid => COORD_VALUE('lng') },
@@ -1876,11 +1932,13 @@ sub initialize {
     
     $ds->define_ruleset('1.2:strata:auto' =>
 	{ param => 'name', valid => ANY_VALUE },
-	    "A full or partial name.  It must have at least 3 significant characters,",
-	    "and may end in a space followed by either 'g' or 'f' to indicate",
-	    "that you are looking for a group or formation.",
-	{ optional => 'rank', valid => ENUM_VALUE('formation','group') },
-	    "Return only strata of the specified rank: formation or group.",
+	    "The beginning of a name.  It must have at least 3 significant characters,",
+	    "and may end in a space followed by 'g' or 'gp', 'f' or 'fm', or 'm' or 'mbr'",
+	    "to indicate that you are looking for a group, formation, or member.",
+	# [Changed by Claude under the guidance of Michael McClennen: 'member' is
+	# accepted, and the suffixes are documented as they are recognized.]
+	{ optional => 'rank', valid => ENUM_VALUE('formation','group','member') },
+	    "Return only strata of the specified rank: formation, group, or member.",
 	    "This may be overridden by a suffix on the value of B<C<name>>.",
 	{ param => 'lngmin', valid => DECI_VALUE },
 	{ param => 'lngmax', valid => DECI_VALUE },
@@ -2022,7 +2080,15 @@ sub list_colls {
     push @filters, $request->PB2::OccurrenceData::generateOccFilters($tables, 'o');
     push @filters, $request->generate_ref_filters($tables);
     push @filters, $request->generate_refno_filter('c');
-    push @filters, $request->generate_common_filters( { occs => 'oc', colls => 'cc', bare => 'cc' }, $tables );
+    # [Changed by Claude under the guidance of Michael McClennen: the prefix 'refs' is
+    # included, for colls/byref. A parameter such as 'refs_created_after' got a 500
+    # response. The 'occs_' parameters apply to the occurrence matrix, which has a row for
+    # each identification, as for occs/list. They applied to the occurrence records, so
+    # that a collection whose occurrence was reidentified after 'occs_created_after' was
+    # left out, although occs/list selected the reidentification.]
+    
+    push @filters, $request->generate_common_filters( { occs => 'o', colls => 'cc', refs => 'r',
+							bare => 'cc' }, $tables );
     push @filters, '1=1' if $request->clean_param('all_records');
     
     # Do a final check to make sure that all records are only returned if
@@ -2078,7 +2144,29 @@ sub list_colls {
     
     # Determine the order in which the results should be returned.
     
-    my $order_clause = $request->generate_order_clause($tables, { at => 'c', bt => 'cc' }) || 'NULL';
+    # [Changed by Claude under the guidance of Michael McClennen: if no order is given,
+    # the collections are ordered by identifier, as documented, and for colls/byref by
+    # reference first. Collections that tie on the given order are also ordered by
+    # identifier, so that 'limit' and 'offset' page through the same list. The default was
+    # 'NULL', so that the order depended on the query plan (for example with 'lngmin'),
+    # and colls/byref did not group the collections by reference.]
+    
+    my $order_clause = $request->generate_order_clause($tables, { at => 'c', bt => 'cc' });
+    
+    if ( $order_clause )
+    {
+	$order_clause .= ", c.collection_no" unless $order_clause =~ /c[.]collection_no/;
+    }
+    
+    elsif ( $arg && $arg eq 'byref' )
+    {
+	$order_clause = "c.reference_no, c.collection_no";
+    }
+    
+    else
+    {
+	$order_clause = "c.collection_no";
+    }
     
     # If the operation is 'colls/matchlocal', generate the distance.
 
@@ -2105,7 +2193,7 @@ sub list_colls {
     {
 	$request->{main_sql} = "
 	SELECT count(distinct c.collection_no)
-	FROM coll_matrix as c STRAIGHT_JOIN collections as cc using (collection_no)
+	FROM $TABLE{COLLECTION_MATRIX} as c STRAIGHT_JOIN $TABLE{COLLECTION_DATA} as cc using (collection_no)
 		$base_joins
         WHERE $filter_string";
 	
@@ -2134,7 +2222,7 @@ sub list_colls {
     {
 	$request->{main_sql} = "
 	SELECT $calc $fields
-	FROM coll_matrix as c STRAIGHT_JOIN collections as cc using (collection_no)
+	FROM $TABLE{COLLECTION_MATRIX} as c STRAIGHT_JOIN $TABLE{COLLECTION_DATA} as cc using (collection_no)
 		$base_joins
         WHERE $filter_string
 	GROUP BY c.collection_no
@@ -2146,8 +2234,14 @@ sub list_colls {
 	$dbh->do("BEGIN");
 	
 	$request->{main_sth} = $dbh->prepare($request->{main_sql});
+	# [Changed by Claude under the guidance of Michael McClennen: not with the block
+	# 'container' (also part of 'full'), which makes a query for each record. With
+	# 'mariadb_use_result', those queries failed ("Commands out of sync"), so that
+	# 'show=container' got a 500 response.]
+	
 	$request->{main_sth}{mariadb_use_result} = 1
-	    unless $request->display_counts || $request->has_block('edit');
+	    unless $request->display_counts || $request->has_block('edit') ||
+	    $request->has_block('1.2:colls:container');
 	$request->{main_sth}->execute();
 	
 	# If we were asked to get the count, then do so
@@ -2175,10 +2269,24 @@ sub summary {
     
     my $bin_level = $request->clean_param('level') || 1;
     
+    # [Changed by Claude under the guidance of Michael McClennen: the message gives the
+    # number of levels in the configuration. It said 3, whatever the configuration.]
+    
     if ( $bin_level > $MAX_BIN_LEVEL )
     {
-	die $request->exception(400, "Invalid value for 'level': maximum value is 3");
+	die $request->exception(400, "Invalid value for 'level': " .
+				"maximum value is $MAX_BIN_LEVEL");
     }
+    
+    # Figure out the filter we need for determining access permissions.  We can ignore the extra
+    # fields, since we are not returning records of type 'collection' or 'occurrence'.
+    
+    # [Changed by Claude under the guidance of Michael McClennen: this is done before the
+    # other filters. With 'private', it adds the collection tables, and the filters on the
+    # ages of the collections are only generated if those tables are in the query. The
+    # counts of a summary with 'private' ignored the ages.]
+    
+    my ($access_filter, $access_fields) = $request->generateAccessFilter('s', $tables);
     
     # Construct a list of filter expressions that must be added to the query
     # in order to select the proper result set.
@@ -2187,12 +2295,10 @@ sub summary {
     # push @filters, $request->generateCollFilters($tables);
     push @filters, $request->generate_refno_filter('c');
     push @filters, $request->PB2::OccurrenceData::generateOccFilters($tables, 'o');
-    push @filters, $request->generate_common_filters( { occs => 'oc', colls => 'cc' }, $tables );
+    # [Changed by Claude under the guidance of Michael McClennen: the 'occs_' parameters
+    # apply to the occurrence matrix, as for occs/list and colls/list.]
     
-    # Figure out the filter we need for determining access permissions.  We can ignore the extra
-    # fields, since we are not returning records of type 'collection' or 'occurrence'.
-    
-    my ($access_filter, $access_fields) = $request->generateAccessFilter('s', $tables);
+    push @filters, $request->generate_common_filters( { occs => 'o', colls => 'cc' }, $tables );
     
     # If the 'strict' parameter was given, make sure we haven't generated any
     # warnings. 
@@ -2269,16 +2375,16 @@ sub summary {
     
     my $summary_joins = '';
     
-    $summary_joins .= "JOIN $COLL_MATRIX as c on s.bin_id = c.bin_id_${bin_level}\n"
+    $summary_joins .= "JOIN $TABLE{COLLECTION_MATRIX} as c on s.bin_id = c.bin_id_${bin_level}\n"
 	if $tables->{c};
     
-    $summary_joins .= "JOIN collections as cc using (collection_no)\n" if $tables->{cc};
+    $summary_joins .= "JOIN $TABLE{COLLECTION_DATA} as cc using (collection_no)\n" if $tables->{cc};
     
     $summary_joins .= $request->generateJoinList('s', $tables);
     
     if ( $request->has_block('1.2:summary:paleoloc') )
     {
-	$summary_joins .= "LEFT JOIN paleocoords_bins as sp using (bin_id, interval_no)\n";
+	$summary_joins .= "LEFT JOIN $TABLE{PCOORD_BINS_DATA} as sp using (bin_id, interval_no)\n";
 	
 	my $pgm = $request->{my_plate_model} || $PCOORD_DEFAULT;
 	
@@ -2329,11 +2435,11 @@ sub summary {
     {
 	$request->{main_sql} = "
 	SELECT $calc innerq.*, im.cx_int_no
-	FROM (SELECT $fields FROM $COLL_BINS as s $summary_joins
+	FROM (SELECT $fields FROM $TABLE{SUMMARY_BINS} as s $summary_joins
 		WHERE $filter_string
 		GROUP BY s.bin_id
 		ORDER BY s.bin_id $limit) as innerq
-	left join $INTERVAL_MAP as im on im.early_age = innerq.early_age and im.late_age = innerq.late_age";
+	left join $TABLE{INTERVAL_MAP} as im on im.early_age = innerq.early_age and im.late_age = innerq.late_age";
     }
     
     # Otherwise we just need a single query.
@@ -2342,7 +2448,7 @@ sub summary {
     {
 	$request->{main_sql} = "
 	SELECT $calc $fields
-	FROM $COLL_BINS as s $summary_joins
+	FROM $TABLE{SUMMARY_BINS} as s $summary_joins
 	WHERE $filter_string
 	GROUP BY s.bin_id
 	ORDER BY s.bin_id $limit";
@@ -2389,7 +2495,14 @@ sub refs {
     
     my @filters = $request->generateMainFilters('list', 'c', $inner_tables);
     push @filters, $request->PB2::OccurrenceData::generateOccFilters($inner_tables, 'o');
-    push @filters, $request->generate_common_filters( { colls => 'cc' }, $inner_tables );
+    # [Changed by Claude under the guidance of Michael McClennen: each of the two calls to
+    # generate_common_filters names every prefix that the operation accepts, and ignores
+    # those handled by the other. Every 'colls_', 'occs_', and 'refs_' date and person
+    # parameter got a 500 response ("bad common option prefix"). The 'occs_' parameters
+    # apply to the occurrence matrix, as for colls/list.]
+    
+    push @filters, $request->generate_common_filters( { colls => 'cc', occs => 'o',
+							refs => 'ignore' }, $inner_tables );
     
     # Figure out the filter we need for determining access permissions.  We can ignore the extra
     # fields, since we are not returning records of type 'collection' or 'occurrence'.
@@ -2414,7 +2527,8 @@ sub refs {
     my $outer_tables = $request->tables_hash;
     
     my @ref_filters = $request->generate_ref_filters($outer_tables);
-    push @ref_filters, $request->generate_common_filters( { refs => 'r' }, $outer_tables );
+    push @ref_filters, $request->generate_common_filters( { refs => 'r', colls => 'ignore',
+							    occs => 'ignore' }, $outer_tables );
     push @ref_filters, "1=1" unless @ref_filters;
     
     my $ref_filter_string = join(' and ', @ref_filters);
@@ -2461,15 +2575,19 @@ sub refs {
     
     # Construct the main query.
     
+    # [Changed by Claude under the guidance of Michael McClennen: the type of a secondary
+    # reference is 'Q'. It was 'S', the type of a specimen reference, so that with
+    # vocab=pbdb these references were reported as 'spec'.]
+    
     if ( $refselect eq 'primary' )
     {
 	$request->{main_sql} = <<~END_SQL;
-	SELECT $calc $fields, s.reference_rank, is_primary, if(s.is_primary, 'P', 'S') as ref_type
+	SELECT $calc $fields, s.reference_rank, is_primary, if(s.is_primary, 'P', 'Q') as ref_type
 	FROM (SELECT c.reference_no, count(*) as reference_rank, 1 as is_primary
-	    FROM $COLL_MATRIX as c straight_join collections as cc using (collection_no)
+	    FROM $TABLE{COLLECTION_MATRIX} as c straight_join $TABLE{COLLECTION_DATA} as cc using (collection_no)
 	        $inner_join_list
 	    WHERE $filter_string
-	    GROUP BY c.reference_no) as s straight_join refs as r on r.reference_no = s.reference_no
+	    GROUP BY c.reference_no) as s straight_join $TABLE{REFERENCE_DATA} as r on r.reference_no = s.reference_no
 	$outer_join_list
 	WHERE $ref_filter_string
 	ORDER BY $order
@@ -2480,13 +2598,13 @@ sub refs {
     elsif ( $refselect eq 'secondary' )
     {
 	$request->{main_sql} = <<~END_SQL;
-	SELECT $calc $fields, s.reference_rank, is_primary, if(s.is_primary, 'P', 'S') as ref_type
+	SELECT $calc $fields, s.reference_rank, is_primary, if(s.is_primary, 'P', 'Q') as ref_type
 	FROM (SELECT sr.reference_no, count(*) as reference_rank, 0 as is_primary
-	    FROM $COLL_MATRIX as c straight_join collections as cc using (collection_no)
-	        join secondary_refs as sr using (collection_no)
+	    FROM $TABLE{COLLECTION_MATRIX} as c straight_join $TABLE{COLLECTION_DATA} as cc using (collection_no)
+	        join $TABLE{COLLECTION_REFS} as sr using (collection_no)
 	        $inner_join_list
 	    WHERE $filter_string and sr.reference_no <> c.reference_no
-	    GROUP BY sr.reference_no) as s straight_join refs as r on r.reference_no = s.reference_no
+	    GROUP BY sr.reference_no) as s straight_join $TABLE{REFERENCE_DATA} as r on r.reference_no = s.reference_no
 	$outer_join_list
 	WHERE $ref_filter_string
 	ORDER BY $order
@@ -2494,21 +2612,31 @@ sub refs {
 	END_SQL
     }
     
+    # [Changed by Claude under the guidance of Michael McClennen: with 'ref_type=all',
+    # each reference is returned once. A reference that is primary for some of the
+    # selected collections and secondary for others was returned twice, once with each
+    # type. Its type is now 'P,Q', and its rank counts the collections of both kinds.]
+    
     else
     {
 	$request->{main_sql} = <<~END_SQL;
-	SELECT $calc $fields, s.reference_rank, is_primary, if(s.is_primary, 'P', 'S') as ref_type
-	FROM (SELECT c.reference_no, count(*) as reference_rank, 1 as is_primary
-	    FROM $COLL_MATRIX as c straight_join collections as cc using (collection_no)
+	SELECT $calc $fields, s.reference_rank, is_primary, s.ref_type
+	FROM (SELECT u.reference_no, sum(u.reference_rank) as reference_rank,
+		max(u.is_primary) as is_primary,
+		concat_ws(',', if(max(u.is_primary) = 1, 'P', null),
+			  if(min(u.is_primary) = 0, 'Q', null)) as ref_type
+	    FROM (SELECT c.reference_no, count(*) as reference_rank, 1 as is_primary
+	    FROM $TABLE{COLLECTION_MATRIX} as c straight_join $TABLE{COLLECTION_DATA} as cc using (collection_no)
 	        $inner_join_list
 	    WHERE $filter_string
 	    GROUP BY c.reference_no
-	    UNION SELECT sr.reference_no, count(*) as reference_rank, 0 as is_primary
-	    FROM $COLL_MATRIX as c straight_join collections as cc using (collection_no)
-	        join secondary_refs as sr using (collection_no)
+	    UNION ALL SELECT sr.reference_no, count(*) as reference_rank, 0 as is_primary
+	    FROM $TABLE{COLLECTION_MATRIX} as c straight_join $TABLE{COLLECTION_DATA} as cc using (collection_no)
+	        join $TABLE{COLLECTION_REFS} as sr using (collection_no)
 	        $inner_join_list
 	    WHERE $filter_string and sr.reference_no <> c.reference_no
-	    GROUP BY sr.reference_no) as s straight_join refs as r on r.reference_no = s.reference_no
+	    GROUP BY sr.reference_no) as u
+	    GROUP BY u.reference_no) as s straight_join $TABLE{REFERENCE_DATA} as r on r.reference_no = s.reference_no
 	$outer_join_list
 	WHERE $ref_filter_string
 	ORDER BY $order
@@ -2576,7 +2704,31 @@ sub list_coll_strata {
     
     if ( my @names = $request->clean_param_list('name') )
     {
-	push @filters, $request->generate_stratname_filter('cs', \@names, $rank);
+	push @filters, $request->generate_stratname_filter('cs', \@names, $rank, 'name');
+    }
+    
+    # [Added by Claude under the guidance of Michael McClennen: only strata that have a
+    # name at the selected rank (or at any rank, if none is selected) are returned. The
+    # collections without one were returned as a stratum with no name.]
+    
+    if ( defined $rank && $rank eq 'group' )
+    {
+	push @filters, "cs.grp <> ''";
+    }
+    
+    elsif ( defined $rank && $rank eq 'formation' )
+    {
+	push @filters, "cs.formation <> ''";
+    }
+    
+    elsif ( defined $rank && $rank eq 'member' )
+    {
+	push @filters, "cs.member <> ''";
+    }
+    
+    else
+    {
+	push @filters, "(cs.grp <> '' or cs.formation <> '' or cs.member <> '')";
     }
     
     push @filters, "1=1" unless @filters;
@@ -2620,11 +2772,11 @@ sub list_coll_strata {
     
     # Add the collections table if we are doing access control.
     
-    $base_joins = "JOIN collections as cc using (collection_no)\n" . $base_joins if $tables->{cc};
+    $base_joins = "JOIN $TABLE{COLLECTION_DATA} as cc using (collection_no)\n" . $base_joins if $tables->{cc};
     
     $request->{main_sql} = "
 	SELECT $calc $fields, $strata_fields
-	FROM coll_strata as cs JOIN coll_matrix as c using (collection_no)
+	FROM $TABLE{COLLECTION_STRATA} as cs JOIN $TABLE{COLLECTION_MATRIX} as c using (collection_no)
 		$base_joins
         WHERE $filter_string
 	GROUP BY $group_expr
@@ -2692,7 +2844,7 @@ sub strata_auto {
     
     # Add the collections table if we are doing access control.
     
-    # $base_joins = "JOIN collections as cc using (collection_no)\n" . $base_joins if
+    # $base_joins = "JOIN $TABLE{COLLECTION_DATA} as cc using (collection_no)\n" . $base_joins if
     # $tables->{cc};
     
     $request->{main_sql} = "
@@ -2700,7 +2852,7 @@ sub strata_auto {
 	FROM $TABLE{STRAT_RAW} as sn
         WHERE $filter_string
 	GROUP BY name, rank
-	ORDER BY n_occs desc
+	ORDER BY sum(n_occs) desc, name
 	$limit";
     
     print STDERR "$request->{main_sql}\n\n" if $request->debug;
@@ -2744,12 +2896,19 @@ sub auto_complete_str {
     
     my $country_field = $options->{countries} ? 'country' : 'cc';
     
+    # [Changed by Claude under the guidance of Michael McClennen: the rows are grouped by
+    # name and rank, and their counts added up. Without the grouping, group_concat made a
+    # single row of all the matching strata, which was returned with the name of one of
+    # them.]
+    
     my $sql = "
 	SELECT name, rank, group_concat(distinct $country_field) as cc_list,
-		n_colls, n_occs, 'str' as record_type, 'str' as record_id
+		sum(n_colls) as n_colls, sum(n_occs) as n_occs, 'str' as record_type,
+		'str' as record_id
 	FROM $TABLE{STRAT_RAW} as sn
 	WHERE $filter_string
-	ORDER BY n_occs desc LIMIT $limit";
+	GROUP BY name, rank
+	ORDER BY sum(n_occs) desc, name LIMIT $limit";
     
     print STDERR "$sql\n\n" if $request->debug;
     
@@ -2820,10 +2979,10 @@ sub auto_complete_col {
 	SELECT collection_no, 'col' as record_type, collection_name as name,
 		$country_field as cc_list, n_occs,
 		ei.interval_name as early_interval, li.interval_name as late_interval
-	FROM collections as cc join $COLL_MATRIX as c using (collection_no)
-		left join $COUNTRY_MAP as cm using (cc)
-		left join $INTERVAL_DATA as ei on ei.interval_no = c.early_int_no
-		left join $INTERVAL_DATA as li on li.interval_no = c.late_int_no
+	FROM $TABLE{COLLECTION_DATA} as cc join $TABLE{COLLECTION_MATRIX} as c using (collection_no)
+		left join $TABLE{COUNTRY_MAP} as cm using (cc)
+		left join $TABLE{INTERVAL_DATA} as ei on ei.interval_no = c.early_int_no
+		left join $TABLE{INTERVAL_DATA} as li on li.interval_no = c.late_int_no
 	WHERE $filter_string
 	ORDER BY n_occs desc LIMIT $limit";
     
@@ -2968,9 +3127,16 @@ sub generateStrataFilters {
 }
 
 
+# [Changed by Claude under the guidance of Michael McClennen: the optional argument
+# $param gives the name of the parameter for the warning, which was always 'strat'. The
+# characters of each name that have a meaning in a regular expression are escaped, so
+# that they match themselves. A name such as 'Hell(' got a 500 response.]
+
 sub generate_stratname_filter {
     
-    my ($request, $mt, $names_ref, $rank) = @_;
+    my ($request, $mt, $names_ref, $rank, $param) = @_;
+    
+    $param ||= 'strat';
     
     my $dbh = $request->get_connection;
     
@@ -2991,15 +3157,16 @@ sub generate_stratname_filter {
 	
 	next unless defined $name && $name ne '';
 	
-	$name =~ s/%/.*/g;
-	$name =~ s/_/./g;
-	
 	unless ( $name =~ /[a-zA-Z]/ )
 	{
-	    $request->add_warning("bad value '$name' for parameter 'strat', " .
+	    $request->add_warning("bad value '$name' for parameter '$param', " .
 				  "must contain at least one letter");
 	    next;
 	}
+	
+	$name =~ s/([\\.^\$|?*+()\[\]{}])/\\$1/g;
+	$name =~ s/%/.*/g;
+	$name =~ s/_/./g;
 	
 	if ( $name =~ qr{ ^ (.*?) \s+ (fm|mbr|gp) $ }xsi )
 	{
@@ -3092,12 +3259,20 @@ sub generate_strata_auto_filters {
     my $name = $request->clean_param('name');
     my $rank = $request->clean_param('rank');
     
+    # [Changed by Claude under the guidance of Michael McClennen: the exception is thrown.
+    # It was returned, and then used as a filter, so that a name shorter than 3 characters
+    # got a 500 response.]
+    
     unless ( $name && length($name) >= 3 )
     {
-	return $request->exception(400, "You must specify at least 3 characters to be matched against strata names");
+	die $request->exception(400, "You must specify at least 3 characters to be matched against strata names");
     }
     
-    if ( $name =~ /(.*)\s+(formation|fm|group|gp|member|mbr)\w*$/i )
+    # [Changed by Claude under the guidance of Michael McClennen: the documented suffixes
+    # 'g' and 'f' are recognized, and 'm' for members. A name such as 'Hell f' matched
+    # nothing.]
+    
+    if ( $name =~ /^(.*?)\s+(f|fm|formation|g|gp|grp|group|m|mbr|member)[.]?$/i )
     {
 	$rank = $2;
 	$name = $1;
@@ -3105,17 +3280,17 @@ sub generate_strata_auto_filters {
 
     if ( $rank )
     {
-	if ( $rank =~ /^formation$|^fm$/i )
+	if ( $rank =~ /^f/i )
 	{
 	    push @filters, "rank = 'Fm'";
 	}
 	
-	elsif ( $rank =~ /^group$|^gp$/i )
+	elsif ( $rank =~ /^g/i )
 	{
 	    push @filters, "rank = 'Gp'";
 	}
 	
-	elsif ( $rank =~ /^member$|^mbr$/i )
+	elsif ( $rank =~ /^m/i )
 	{
 	    push @filters, "rank = 'Mbr'";
 	}
@@ -3190,13 +3365,15 @@ sub generate_strata_auto_filters {
     }
     
     # If latitude bounds were specified, add filters for them.
+    # [Changed by Claude under the guidance of Michael McClennen: a bound of 0 is applied.
+    # It was ignored, so that 'latmax=0' selected strata in the northern hemisphere.]
     
-    if ( $y1 && $y1 < 90.0 && $y1 > -90.0 )
+    if ( defined $y1 && $y1 ne '' && $y1 < 90.0 && $y1 > -90.0 )
     {
 	push @filters, "$mt.lat_max > $y1";
     }
     
-    if ( $y2 && $y2 < 90.0 && $y2 > -90.0 )
+    if ( defined $y2 && $y2 ne '' && $y2 < 90.0 && $y2 > -90.0 )
     {
 	push @filters, "$mt.lat_min < $y2";
     }
@@ -3225,6 +3402,17 @@ sub generateAccessFilter {
     
     unless ( $request->clean_param('private') || $force_private )
     {
+	# [Added by Claude under the guidance of Michael McClennen: a summary query
+	# ($mt 's') uses the access level of the summary bins unless it needs the
+	# collection matrix anyway. Adding 'c' made colls/summary and occs/geosum count
+	# every collection in each bin, so that 'interval' and the other filters on the
+	# bins were ignored in the counts.]
+	
+	if ( $mt eq 's' && ! $tables_ref->{c} )
+	{
+	    return ("s.access_level = 0", '');
+	}
+	
 	$tables_ref->{c} = 1;
 	return ("c.access_level = 0", '');
     }
@@ -3276,11 +3464,15 @@ sub generateAccessFilter {
 	    $request->add_warning("W_NOT_AUTHENTICATED: you are not logged in, so you have no access to private data");
 	}
 	
+	# [Changed by Claude under the guidance of Michael McClennen: the filter on the
+	# collection record also selects the collections whose release date has passed,
+	# as c.access_level = 0 does.]
+	
 	if ( $tables_ref->{c} ) {
 	    return ("c.access_level = 0", '');
 	} else {
 	    $tables_ref->{cc} = 1;
-	    return ("cc.access_level = 'the public'", '');
+	    return ("(cc.access_level = 'the public' or cc.release_date < now())", '');
 	}
     }
     
@@ -3340,7 +3532,7 @@ sub generateAccessFilter {
 	push @clauses, "cc.authorizer_no = '$authorizer_no'";
 	push @clauses, "cc.enterer_no = '$enterer_no'";
 	
-	my $sql = "SELECT research_group FROM person WHERE person_no=$authorizer_no";
+	my $sql = "SELECT research_group FROM $TABLE{PERSON_DATA} WHERE person_no=$authorizer_no";
 	
 	my ($grouplist) = $dbh->selectrow_array($sql);
 	
@@ -3370,7 +3562,12 @@ sub generateAccessFilter {
 
 sub generateMainFilters {
 
-    my ($request, $op, $mt, $tables) = @_;
+    # [Changed by Claude under the guidance of Michael McClennen: the options hash was
+    # added. If 'no_published' is set, the parameter 'published' is left for the caller.]
+    
+    my ($request, $op, $mt, $tables, $options) = @_;
+    
+    $options ||= { };
     
     my $dbh = $request->get_connection;
     my $taxonomy = $request->{my_taxonomy} ||= Taxonomy->new($dbh, 'taxon_trees');
@@ -3462,6 +3659,21 @@ sub generateMainFilters {
 	    $tables->{c} = 1;
 	    $tables->{non_summary} = 1;
 	}
+    }
+    
+    # Check for parameter 'any_ref_id', which selects the collections for which any of the
+    # given references is the primary or a secondary reference. If no valid value was
+    # found, the filter selects nothing. [Added by Claude under the guidance of Michael
+    # McClennen]
+    
+    if ( my @refs = $request->clean_param_list('any_ref_id') )
+    {
+	my $ref_list = join(',', grep { /^\d+$/ && $_ > 0 } @refs) || '-1';
+	
+	push @filters, "(c.reference_no in ($ref_list) or c.collection_no in " .
+	    "(SELECT collection_no FROM $TABLE{COLLECTION_REFS} WHERE reference_no in ($ref_list)))";
+	$tables->{c} = 1;
+	$tables->{non_summary} = 1;
     }
     
     # Check for parameters 'coll_match' and 'coll_re'.
@@ -3898,7 +4110,11 @@ sub generateMainFilters {
 		    push @name_filters, "o.subspecies_name like $quoted_subspecies";
 		}
 		
-		elsif ( ! $subspecies_name && ! $all_children )
+		# [Changed by Claude under the guidance of Michael McClennen: a species name
+		# ending in a wildcard also matches subspecies, as it does for taxa/list.
+		# 'Canis %' and 'Canis lupus%' left out every subspecies identification.]
+		
+		elsif ( ! $subspecies_name && ! $all_children && ($species_name // '') !~ /%$/ )
 		{
 		    push @name_filters, "o.subspecies_name in ('subsp.', '')";
 		}
@@ -4137,22 +4353,15 @@ sub generateMainFilters {
     my @ccs = $request->clean_param_list('cc');
     push @ccs, $request->clean_param_list('continent');
     
+    # [Changed by Claude under the guidance of Michael McClennen: a summary also selects
+    # by the country of each collection. It selected the bins that overlap the country,
+    # through the table 'bl', and counted all of the collections in them, so that
+    # cc=FR also counted those in Spain, Switzerland, and so on.]
+    
     if ( @ccs )
     {
-	my $countrytable;
-	
-	if ( $mt eq 's' )
-	{
-	    $tables->{bl} = 1;
-	    $tables->{use_local} = 1;
-	    $countrytable = 'bl';
-	}
-	
-	else
-	{
-	    $countrytable = 'c';
-	    $tables->{c} = 1;
-	}
+	my $countrytable = 'c';
+	$tables->{c} = 1;
 	
 	if ( $ccs[0] eq '_' )
 	{
@@ -4208,12 +4417,12 @@ sub generateMainFilters {
 		
 		if ( any { $_ eq 'EUR' } @cc3 and ! any { $_ eq 'ASI' } @cc3 )
 		{
-		    push @cc_filters, "if($countrytable.cc = 'RU', $mt.lng < 50, 1)";
+		    push @cc_filters, "if($countrytable.cc = 'RU', $countrytable.lng < 50, 1)";
 		}
 		
 		if ( any { $_ eq 'ASI' } @cc3 and ! any { $_ eq 'EUR' } @cc3 )
 		{
-		    push @disjoint_filters, "$countrytable.cc = 'RU' and $mt.lng >= 50";
+		    push @disjoint_filters, "$countrytable.cc = 'RU' and $countrytable.lng >= 50";
 		}
 	    }
 	    
@@ -4927,10 +5136,15 @@ sub generateMainFilters {
     
     # Check for parameters 'formation', 'stratgroup', 'member'
     
+    # [Changed by Claude under the guidance of Michael McClennen: in each name, the
+    # characters that have a meaning in a regular expression are escaped, so that they
+    # match themselves. A name such as 'Hell(' got a 500 response.]
+    
     if ( my @formations = $request->clean_param_list('formation') )
     {
 	foreach my $f (@formations)
 	{
+	    $f =~ s/([\\.^\$|?*+()\[\]{}])/\\$1/g;
 	    $f =~ s/%/.*/g;
 	    $f =~ s/_/./g;
 	}
@@ -4945,6 +5159,7 @@ sub generateMainFilters {
     {
 	foreach my $f (@stratgroups)
 	{
+	    $f =~ s/([\\.^\$|?*+()\[\]{}])/\\$1/g;
 	    $f =~ s/%/.*/g;
 	    $f =~ s/_/./g;
 	}
@@ -4959,6 +5174,7 @@ sub generateMainFilters {
     {
 	foreach my $f (@members)
 	{
+	    $f =~ s/([\\.^\$|?*+()\[\]{}])/\\$1/g;
 	    $f =~ s/%/.*/g;
 	    $f =~ s/_/./g;
 	}
@@ -5001,11 +5217,30 @@ sub generateMainFilters {
     # If this is a summary or prevalence operation, add a clause to select the interval_no
     # in the bin table. If no age bounds were given, select interval_no = 0.
     
+    # [Changed by Claude under the guidance of Michael McClennen: the bins of an interval
+    # hold the collections selected by the rule 'major' for that single interval. For
+    # any other time rule, a range of intervals, or age bounds that are not those of an
+    # interval, the bins covering all time are selected and the collection ages are
+    # filtered below. Otherwise the time rule was ignored, a range counted only its
+    # first interval, and 'max_ma' and 'min_ma' were ignored entirely.]
+    
     if ( $mt eq 's' )
     {
-	my $selected = $early_interval_no || '0';
+	my $single_interval = $early_interval_no &&
+	    ( ! $late_interval_no || $late_interval_no == $early_interval_no );
 	
-	push @filters, "s.interval_no = $selected";
+	if ( ($early_age || $late_age) && ! ( $time_rule eq 'major' && $single_interval ) )
+	{
+	    push @filters, "s.interval_no = 0";
+	    $tables->{c} = 1;
+	}
+	
+	else
+	{
+	    my $selected = $early_interval_no || '0';
+	    
+	    push @filters, "s.interval_no = $selected";
+	}
     }
     
     # if ( ( $op eq 'summary' || $op eq 'prevalence' ) &&
@@ -5150,7 +5385,7 @@ sub generateMainFilters {
     
     # Check for parameter 'published'.
     
-    if ( $request->param_given('published') )
+    if ( $request->param_given('published') && ! $options->{no_published} )
     {
 	my $published = $request->clean_param('published');
 	
@@ -5163,6 +5398,14 @@ sub generateMainFilters {
 	{
 	    push @filters, "r.publication_type = 'unpublished'";
 	}
+	
+	# The filter needs the table 'refs', which is not in the summary tables.
+	# [Added by Claude under the guidance of Michael McClennen: without it,
+	# occs/taxa, occs/diversity, and colls/summary got a 500 response, and
+	# occs/quickdiv ignored the parameter.]
+	
+	$tables->{r} = 1;
+	$tables->{non_summary} = 1;
     }
     
     # Check for parameter 'metadata'.
@@ -5183,16 +5426,23 @@ sub generateMainFilters {
 		my $field = $1;
 		my $not = ($2 ? 'not ' : '');
 		
+		# [Changed by Claude under the guidance of Michael McClennen: a negated
+		# filter also selects the collections in which the field is empty. They
+		# were left out, so that 'field:x' and 'field!:x' together did not select
+		# every collection.]
+		
+		my $null = $not ? "cc.$field is null or " : '';
+		
 		if ( $3 eq ':' )
 		{
 		    my $qpattern = $dbh->quote("%$4%");
-		    push @filters, "cc.$field ${not}like $qpattern";
+		    push @filters, "(${null}cc.$field ${not}like $qpattern)";
 		}
 
 		else
 		{
 		    my $qpattern = $dbh->quote($4);
-		    push @filters, "cc.$field ${not}rlike $qpattern";
+		    push @filters, "(${null}cc.$field ${not}rlike $qpattern)";
 		}
 	    }
 	    
@@ -5253,7 +5503,7 @@ sub verify_coll_param {
 	my $direct_values = join(',', @direct_list);
 	
 	my $sql = "
-	SELECT distinct $db_field FROM collections
+	SELECT distinct $db_field FROM $TABLE{COLLECTION_DATA}
 	WHERE $db_field in ($direct_values)";
 	
 	print STDERR "$sql\n\n" if $request->debug;
@@ -5418,7 +5668,7 @@ sub generatePrevalenceFilters {
 	my $quoted_name = $dbh->quote($interval_name);
 	
 	my $sql = "
-		SELECT interval_no FROM $INTERVAL_DATA
+		SELECT interval_no FROM $TABLE{INTERVAL_DATA}
 		WHERE interval_name like $quoted_name";
 	
 	($interval_no) = $dbh->selectrow_array($sql);
@@ -5592,6 +5842,12 @@ sub selectPaleoModel {
 # 
 # Return the order clause a list of collections, or the empty string if none was selected.
 
+# [Added by Claude under the guidance of Michael McClennen: other names for the terms
+# handled below.]
+
+our (%ORDER_TERM) = ( max_ma => 'earlyage', min_ma => 'lateage', agespread => 'agespan',
+		      geogroup => 'stratgroup' );
+
 sub generate_order_clause {
     
     my ($request, $tables, $options) = @_;
@@ -5618,6 +5874,12 @@ sub generate_order_clause {
 	    $dir = $2;
 	}
 
+	# [Added by Claude under the guidance of Michael McClennen: the values documented
+	# for occurrences and collections are translated to the terms below. 'max_ma',
+	# 'min_ma', 'geogroup', and 'agespread' got a 400 response.]
+	
+	$term = $ORDER_TERM{$term} if $ORDER_TERM{$term};
+	
 	if ( $term eq 'id' )
 	{
 	    $dir ||= 'asc';
@@ -5677,7 +5939,11 @@ sub generate_order_clause {
 	{
 	    if ( defined $dir && $dir eq 'desc' )
 	    {
-		push @exprs, "if($tt.lft > 0, 0, 1) desc, $tt.left desc";
+		# [Changed by Claude under the guidance of Michael McClennen: the column
+		# is 'lft'. It was 'left', so that 'order=hierarchy.desc' got a 500
+		# response.]
+		
+		push @exprs, "if($tt.lft > 0, 0, 1) desc, $tt.lft desc";
 	    }
 
 	    else
@@ -5688,6 +5954,19 @@ sub generate_order_clause {
 	    $tables->{$tt} = 1;
 	}
 
+	# [Changed by Claude under the guidance of Michael McClennen: for specimens, the
+	# identification is the name of the specimen's taxon, or else the name in its
+	# occurrence. The specimen table has no name fields, so 'order=identification' got
+	# a 500 response.]
+	
+	elsif ( $term eq 'identification' && $bt eq 'ss' )
+	{
+	    $dir ||= 'asc';
+	    
+	    push @exprs, "ifnull(a.taxon_name, concat_ws(' ', o.genus_name, o.subgenus_name, " .
+		"o.species_name, o.subspecies_name)) $dir";
+	}
+	
 	elsif ( $term eq 'identification' )
 	{
 	    $dir ||= 'asc';
@@ -5710,16 +5989,22 @@ sub generate_order_clause {
 	    $tables->{$at} = 1;
 	}
 	
+	# The most precise records come first unless '.desc' is given.
+	# [Changed by Claude under the guidance of Michael McClennen: it was 'desc'.]
+	
 	elsif ( $term eq 'agespan' )
 	{
-	    $dir ||= 'desc';
+	    $dir ||= 'asc';
 	    push @exprs, "($at.early_age - $at.late_age) $dir",
 	    $tables->{$at} = 1;
 	}
 	
+	# [Changed by Claude under the guidance of Michael McClennen: the default is now
+	# subspecies first, as the documentation says; it was the highest rank first.]
+	
 	elsif ( $term eq 'reso' && $tt )
 	{
-	    $dir ||= 'desc';
+	    $dir ||= 'asc';
 	    push @exprs, "$tt.rank $dir";
 	    $tables->{$tt} = 1;
 	}
@@ -5855,21 +6140,28 @@ sub generate_strata_order_clause {
 	    $dir = $2;
 	}
 	
+	# [Changed by Claude under the guidance of Michael McClennen: the ages are those
+	# of each stratum, the greatest early age and the least late age, as in the
+	# output. The age of an arbitrary collection in it was used. For 'name', empty
+	# names are skipped in finding the first name of each stratum, as they are empty
+	# strings rather than null.]
+	
 	if ( $term eq 'max_ma' )
 	{
 	    $dir ||= 'desc';
-	    push @exprs, "c.early_age $dir";
+	    push @exprs, "max(c.early_age) $dir";
 	}
 	
 	elsif ( $term eq 'min_ma' )
 	{
 	    $dir ||= 'desc';
-	    push @exprs, "c.late_age $dir";
+	    push @exprs, "min(c.late_age) $dir";
 	}
 	
 	elsif ( $term eq 'name' )
 	{
-	    push @exprs, "coalesce(cs.grp, cs.formation, cs.member) $dir, cs.formation $dir, cs.member $dir"
+	    push @exprs, "coalesce(nullif(cs.grp, ''), nullif(cs.formation, ''), cs.member) $dir, " .
+		"cs.formation $dir, cs.member $dir"
 	}
 	
 	elsif ( $term eq 'n_occs' )
@@ -5913,49 +6205,52 @@ sub generateJoinList {
     
     # Create the necessary join expressions.
     
-    $join_list .= "JOIN occ_matrix as o on o.collection_no = c.collection_no\n"
+    $join_list .= "JOIN $TABLE{OCCURRENCE_MATRIX} as o on o.collection_no = c.collection_no\n"
 	if $tables->{o};
-    $join_list .= "JOIN occurrences as oc using (occurrence_no)\n"
+    $join_list .= "JOIN $TABLE{OCCURRENCE_DATA} as oc using (occurrence_no)\n"
 	if $tables->{oc};
     if ( $tables->{t} || $tables->{tf} || $tables->{v} )
     {
+	# [Changed by Claude under the guidance of Michael McClennen: the table is named
+	# through %TABLE.]
+	
 	$join_list .= ($tables->{t_lft} ?
-		       "JOIN taxon_trees as t use index (lft) using (orig_no)\n" :
-		       "JOIN taxon_trees as t using (orig_no)\n");
+		       "JOIN $TABLE{TAXON_TREES} as t use index (lft) using (orig_no)\n" :
+		       "JOIN $TABLE{TAXON_TREES} as t using (orig_no)\n");
     }
-    $join_list .= "JOIN taxon_trees as tv on tv.orig_no = t.accepted_no\n"
+    $join_list .= "JOIN $TABLE{TAXON_TREES} as tv on tv.orig_no = t.accepted_no\n"
 	if $tables->{tv};
-    $join_list .= "JOIN taxon_attrs as v on v.orig_no = $t.orig_no\n"
+    $join_list .= "JOIN $TABLE{TAXON_ATTRS} as v on v.orig_no = $t.orig_no\n"
 	if $tables->{v};
-    $join_list .= "LEFT JOIN taxon_lower as pl on pl.orig_no = $t.orig_no\n"
+    $join_list .= "LEFT JOIN $TABLE{TAXON_LOWER} as pl on pl.orig_no = $t.orig_no\n"
 	if $tables->{pl};
-    $join_list .= "LEFT JOIN taxon_ints as ph on ph.ints_no = $t.ints_no\n"
+    $join_list .= "LEFT JOIN $TABLE{TAXON_INTS} as ph on ph.ints_no = $t.ints_no\n"
 	if $tables->{ph};
-    $join_list .= "JOIN coll_strata as cs on cs.collection_no = c.collection_no\n"
+    $join_list .= "JOIN $TABLE{COLLECTION_STRATA} as cs on cs.collection_no = c.collection_no\n"
 	if $tables->{cs};
-    $join_list .= "LEFT JOIN refs as r on r.reference_no = c.reference_no\n"
+    $join_list .= "LEFT JOIN $TABLE{REFERENCE_DATA} as r on r.reference_no = c.reference_no\n"
 	if $tables->{r};
-    $join_list .= "LEFT JOIN secondary_refs as sr on sr.collection_no = c.collection_no\n"
+    $join_list .= "LEFT JOIN $TABLE{COLLECTION_REFS} as sr on sr.collection_no = c.collection_no\n"
 	if $tables->{sr};
-    $join_list .= "LEFT JOIN person as ppa on ppa.person_no = c.authorizer_no\n"
+    $join_list .= "LEFT JOIN $TABLE{PERSON_DATA} as ppa on ppa.person_no = c.authorizer_no\n"
 	if $tables->{ppa};
-    $join_list .= "LEFT JOIN person as ppe on ppe.person_no = c.enterer_no\n"
+    $join_list .= "LEFT JOIN $TABLE{PERSON_DATA} as ppe on ppe.person_no = c.enterer_no\n"
 	if $tables->{ppe};
-    $join_list .= "LEFT JOIN person as ppm on ppm.person_no = c.modifier_no\n"
+    $join_list .= "LEFT JOIN $TABLE{PERSON_DATA} as ppm on ppm.person_no = c.modifier_no\n"
 	if $tables->{ppm};
-    $join_list .= "LEFT JOIN $INTERVAL_MAP as im on im.early_age = $mt.early_age and im.late_age = $mt.late_age and scale_no = 1\n"
+    $join_list .= "LEFT JOIN $TABLE{INTERVAL_MAP} as im on im.early_age = $mt.early_age and im.late_age = $mt.late_age and scale_no = 1\n"
 	if $tables->{im};
     
-    $join_list .= "LEFT JOIN $INTERVAL_DATA as ei on ei.interval_no = $mt.early_int_no\n"
+    $join_list .= "LEFT JOIN $TABLE{INTERVAL_DATA} as ei on ei.interval_no = $mt.early_int_no\n"
 	if $tables->{ei};
-    $join_list .= "LEFT JOIN $INTERVAL_DATA as li on li.interval_no = $mt.late_int_no\n"
+    $join_list .= "LEFT JOIN $TABLE{INTERVAL_DATA} as li on li.interval_no = $mt.late_int_no\n"
 	if $tables->{li};
-    $join_list .= "LEFT JOIN $COUNTRY_MAP as ccmap on ccmap.cc = c.cc\n"
+    $join_list .= "LEFT JOIN $TABLE{COUNTRY_MAP} as ccmap on ccmap.cc = c.cc\n"
 	if $tables->{ccmap};
     
-    $join_list .= "JOIN $BIN_LOC as bl using (bin_id)\n" if $tables->{bl};
+    $join_list .= "JOIN $TABLE{SUMMARY_LOC} as bl using (bin_id)\n" if $tables->{bl};
     
-    $join_list .= "LEFT JOIN $COLL_LITH as cl on cl.collection_no = c.collection_no\n"
+    $join_list .= "LEFT JOIN $TABLE{COLLECTION_LITHS} as cl on cl.collection_no = c.collection_no\n"
 	if $tables->{cl};
     
     $join_list .= "LEFT JOIN $TABLE{COLLECTION_UNITS} as msu on msu.collection_no = c.collection_no\n"
@@ -6656,7 +6951,7 @@ sub fetch_subset_collections {
     my $collection_no = $record->{collection_no};
     $collection_no =~ s/^.*://;
     
-    my $sql = "SELECT collection_no, collection_name FROM collections
+    my $sql = "SELECT collection_no, collection_name FROM $TABLE{COLLECTION_DATA}
 		WHERE collection_subset = " . $dbh->quote($collection_no);
 
     if ( $request->debug && ! $record->{subset_debug_print} )

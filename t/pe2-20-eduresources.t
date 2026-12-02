@@ -11,7 +11,7 @@ use strict;
 use feature 'unicode_strings';
 use feature 'fc';
 
-use Test::More tests => 18;
+use Test::More tests => 17;
 
 # use CoreFunction qw(loadConfig configData);
 
@@ -27,7 +27,10 @@ use EditTester;
 use PBDBTester;
 use ResourceTables;
 
-use Test::Selection;
+# [Removed by Claude under the guidance of Michael McClennen: Test::Selection, with which
+# the subtests could be selected by name on the command line. The calls to
+# 'choose_subtests', 'select_subtest', and 'select_final' are removed too, and the plan
+# no longer counts the test made by 'select_final'.]
 
 
 my (%FIELD_MAP) = ( record_label => 'rlb',
@@ -50,10 +53,6 @@ if ( $ARGV[0] eq '--no-cleanup' )
     shift @ARGV;
     $NO_CLEANUP = 1;
 }
-
-# If we provided any command-line arguments, run only subtests whose names match.
-
-choose_subtests(@ARGV);
 
 # Start by creating an instance of the Tester class, with which to conduct the following tests. We
 # also create an instance of the EditTester class, which allows us to create the necessary tables
@@ -108,8 +107,6 @@ subtest 'establish tables' => sub {
 subtest 'add simple' => sub {
 
     use utf8;
-    
-    select_subtest || return;
     
     # First, see if a user with the superuser privileges can add. If this fails, there is no
     # reason to go any further.
@@ -202,8 +199,6 @@ subtest 'add simple' => sub {
 
 subtest 'add by role' => sub {
 
-    select_subtest || return;
-    
     $T->set_cookie("session_id", "SESSION-AUTHORIZER");
     
     my $record2a = { _label => '2a',
@@ -255,8 +250,6 @@ subtest 'add by role' => sub {
 # activate them and deactivate them as well.
 
 subtest 'update admin' => sub {
-    
-    select_subtest || return;
     
     $T->set_cookie("session_id", "SESSION-SUPERUSER");
     
@@ -353,8 +346,6 @@ subtest 'update admin' => sub {
 
 subtest 'update nonadmin' => sub {
     
-    select_subtest || return;
-    
     $T->set_cookie("session_id", "SESSION-AUTHORIZER");
     
     # Fetch information about the user corresponding to this session id.
@@ -366,16 +357,44 @@ subtest 'update nonadmin' => sub {
     
     my (@r1) = $T->fetch_records("/eduresources/list.json?all_records&show=ent", "list all");
     
+    # [Changed by Claude under the guidance of Michael McClennen: a user who is not an
+    # administrator of the table lists only their own records, so the record they do not
+    # own is found by listing as an administrator.]
+    
+    ok( ! grep( { ! $_->{eni} || $_->{eni} ne $p1[0]{oid} } @r1 ),
+	"a user who is not an administrator lists only their own records" );
+    
+    $T->set_cookie("session_id", "SESSION-WITH-ADMIN");
+    
+    my (@r1a) = $T->fetch_records("/eduresources/list.json?all_records&show=ent", "list all as admin");
+    
+    $T->set_cookie("session_id", "SESSION-AUTHORIZER");
+    
     my ($owned_oid, $not_owned_oid);
     
     foreach my $r (@r1)
     {
 	$owned_oid = $r->{oid} if $r->{eni} && $r->{eni} eq $p1[0]{oid};
+    }
+    
+    foreach my $r (@r1a)
+    {
 	$not_owned_oid = $r->{oid} if $r->{eni} && $r->{eni} ne $p1[0]{oid};
     }
     
     ok($owned_oid, "found an owned record");
     ok($not_owned_oid, "found a non-owned record");
+    
+    if ( $not_owned_oid )
+    {
+	# The active version is given if there is one, and otherwise a 404 response.
+	
+	my $s1 = $T->fetch_nocheck("/eduresources/single.json?id=$not_owned_oid&vocab=pbdb",
+				   "single non-owned");
+	
+	ok( $s1 && ($s1->code eq '404' || $s1->content !~ /"email"/),
+	    "single gives no private fields of a non-owned record" );
+    }
     
     # Try to change the owned record.
     
@@ -445,8 +464,6 @@ subtest 'update nonadmin' => sub {
 # Test image data.
 
 subtest 'image data' => sub {
-    
-    select_subtest || return;
     
     # 1. create a new record with image data
 
@@ -646,8 +663,6 @@ subtest 'image data' => sub {
 
 subtest 'delete permissions' => sub {
     
-    select_subtest || return;
-    
     # First insert a record under the admin userid
     
     $T->set_cookie("session_id", "SESSION-WITH-ADMIN");
@@ -706,8 +721,6 @@ subtest 'delete permissions' => sub {
 
 subtest 'invalid' => sub {
 
-    select_subtest || return;
-    
     $T->set_cookie("session_id", "SESSION-WITH-ADMIN");
     
     # Try to insert several records with errors, and check that we get back the right messages.
@@ -788,8 +801,6 @@ sub resource_no {
 
 subtest 'status by nonadmin' => sub {
     
-    select_subtest || return;
-    
     $T->set_cookie("session_id", "SESSION-AUTHORIZER");
     
     my $record = { _label => 's1', title => 'Status Test 1', status => 'active' };
@@ -813,8 +824,6 @@ subtest 'status by nonadmin' => sub {
 # an active record leaves the active copy alone until the record is activated again.
 
 subtest 'tags and activation' => sub {
-    
-    select_subtest || return;
     
     $T->set_cookie("session_id", "SESSION-SUPERUSER");
     
@@ -864,8 +873,6 @@ subtest 'tags and activation' => sub {
 # deleted or updated without logging in.
 
 subtest 'delete forms' => sub {
-    
-    select_subtest || return;
     
     $T->set_cookie("session_id", "SESSION-SUPERUSER");
     
@@ -924,8 +931,6 @@ subtest 'delete forms' => sub {
 
 subtest 'body forms' => sub {
     
-    select_subtest || return;
-    
     $T->set_cookie("session_id", "SESSION-SUPERUSER");
     
     my $body = { all => { description => 'Shared description' },
@@ -961,8 +966,6 @@ subtest 'body forms' => sub {
 
 subtest 'update nonexistent' => sub {
     
-    select_subtest || return;
-    
     $T->set_cookie("session_id", "SESSION-SUPERUSER");
     
     my ($m) = $T->send_data_nocheck("/eduresources/update.json", "update a nonexistent record",
@@ -990,8 +993,6 @@ subtest 'update nonexistent' => sub {
 # its lists by status. [Added by Claude under the guidance of Michael McClennen]
 
 subtest 'status in list and single' => sub {
-
-    select_subtest || return;
 
     $T->set_cookie("session_id", "SESSION-SUPERUSER");
 
@@ -1022,8 +1023,6 @@ subtest 'status in list and single' => sub {
 
 subtest 'cleanup' => sub {
     
-    select_subtest || return;
-
     if ( $NO_CLEANUP )
     {
 	ok("skipping cleanup");
@@ -1060,9 +1059,6 @@ subtest 'cleanup' => sub {
     
     cmp_ok($delete_count, '==', @id_list);
 };
-
-
-select_final;
 
 
 sub image1 {

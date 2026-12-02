@@ -50,7 +50,12 @@ use TableDefs qw(set_table_name set_table_group set_table_property set_column_pr
 				      'RESOURCE_TAG_NAMES', 'RESOURCE_TAGS');
     
     set_table_property(RESOURCE_QUEUE => CAN_POST => 'LOGGED_IN');
-    set_table_property(RESOURCE_QUEUE => CAN_VIEW => 'LOGGED_IN');
+    
+    # [Removed by Claude under the guidance of Michael McClennen: with this property,
+    # every logged-in user could view every submission, with the submitter's email
+    # address. Without it, those who can post but are not administrators of the table may
+    # view their own submissions only, as documented.]
+    # set_table_property(RESOURCE_QUEUE => CAN_VIEW => 'LOGGED_IN');
     set_table_property(RESOURCE_QUEUE => CAN_DELETE => 'OWNER');	# [Added by Claude under the guidance of Michael McClennen]
     # set_table_property(RESOURCE_QUEUE => ALLOW_DELETE => 1);
     set_table_property(RESOURCE_QUEUE => PRIMARY_KEY => "eduresource_no");

@@ -11,8 +11,11 @@ use strict;
 
 package PB2::PersonData;
 
+# [Changed by Claude under the guidance of Michael McClennen: the queries name the person
+# table through %TABLE, rather than directly.]
+
 use TableDefs qw(%TABLE);
-use ExternalIdent qw(generate_identifier %IDP VALID_IDENTIFIER);
+use ExternalIdent qw(generate_identifier %IDP %IDRE VALID_IDENTIFIER);
 
 use HTTP::Validate qw(:validators);
 
@@ -86,8 +89,19 @@ sub initialize {
     
     # Then some rulesets.
     
+    # [Changed by Claude under the guidance of Michael McClennen: 'id' also accepts the
+    # identifier of a login account, as documented. Only person identifiers were accepted,
+    # so that such an identifier got a 400 response.]
+    
+    my $person_id = VALID_IDENTIFIER('PRS');
+    my $valid_id = sub {
+	my ($value, $context) = @_;
+	return { value => $value } if $value =~ /^[A-Z][A-Z0-9-]{9,79}$/i && $value !~ /:/;
+	return $person_id->($value, $context);
+    };
+    
     $ds->define_ruleset('1.2:people:specifier' => 
-	{ param => 'id', valid => VALID_IDENTIFIER('PRS'), alias => 'person_id' },
+	{ param => 'id', valid => $valid_id, alias => 'person_id' },
 	    "The identifier of a database contributor, either as an external identifier or",
 	    "an integer, or the user identifier string.",
 	{ param => 'loggedin', valid => FLAG_VALUE },
@@ -176,7 +190,7 @@ sub get_person {
     
     elsif ( defined ( my $id = $request->clean_param('id') ) )
     {
-	if ( $id =~ /^[A-Z0-9-]{10,80}$/ )
+	if ( $id =~ /^[A-Z][A-Z0-9-]{9,79}$/i )
 	{
 	    my $auth_info = $request->require_authentication();
 	    $wing_id = $dbh->quote($id);
@@ -221,8 +235,13 @@ sub get_person {
     {
 	if ( $request->has_block('1.2:common:crmod') )
 	{
-	    $fields =~ s/\$cd.created/wu.date_created/;
-	    $fields =~ s/\$cd.modiied/wu.date_updated/;
+	    # [Changed by Claude under the guidance of Michael McClennen: the dates are
+	    # given the names of the output fields, without which they were not output,
+	    # and 'modified' was misspelled, so that that field was left unsubstituted and
+	    # the query failed.]
+	    
+	    $fields =~ s/\$cd.created/wu.date_created as created/;
+	    $fields =~ s/\$cd.modified/wu.date_updated as modified/;
 	}
 	
 	$request->{main_sql} = "
@@ -274,6 +293,12 @@ sub list {
     # Determine which fields and tables are needed to display the requested
     # information.
     
+    # [Changed by Claude under the guidance of Michael McClennen: the dates of the block
+    # 'crmod' are those of the person table, on which the date filters act. The table was
+    # not substituted, so that 'show=crmod' got a 500 response.]
+    
+    $self->substitute_select( cd => 'p' );
+    
     my $fields = $self->select_string('p');
     
     # Construct a list of filter expressions that must be added to the query
@@ -281,7 +306,11 @@ sub list {
     
     my (@filters, $tables);
     
+    # [Changed by Claude under the guidance of Michael McClennen: the date filters are
+    # applied. They were accepted but ignored.]
+    
     @filters = $self->generateQueryFilters('p', $self->{select_tables});
+    push @filters, $self->generate_common_filters( { bare => 'p' } );
     push @filters, "1=1" unless @filters;
     
     my $filter_string = join(q{ and }, @filters);
@@ -297,8 +326,15 @@ sub list {
     
     # Generate the main query
     
+    # [Changed by Claude under the guidance of Michael McClennen: the person number and
+    # the fields of the person table are selected, as for people/single, so that each
+    # contributor is identified by 'prs:' and has a name even without a login account.
+    # Contributors were identified by the identifier of their login account. The number of
+    # records found is reported with 'rowcount'; it was always 0.]
+    
     $self->{main_sql} = "
-	SELECT $count $fields
+	SELECT $count p.name as p_name, p.role as p_role, p.institution as p_institution,
+		p.country as p_country, p.active as p_active, p.person_no, $fields
 	FROM $TABLE{PERSON_DATA} as p left join $TABLE{WING_USERS} as wu using (person_no)
         WHERE $filter_string
 	ORDER BY p.reversed_name $limit";
@@ -309,6 +345,8 @@ sub list {
     
     $self->{main_sth} = $dbh->prepare($self->{main_sql});
     $self->{main_sth}->execute();
+    
+    $self->sql_count_rows;
 }
 
 
@@ -359,7 +397,7 @@ sub people_auto {
     
     $request->{main_sql} = "
 	SELECT $count $fields
-	FROM person as p
+	FROM $TABLE{PERSON_DATA} as p
 	WHERE $filter_string
 	ORDER BY p.reversed_name $limit";
     
@@ -392,9 +430,14 @@ sub auto_complete_prs {
     $limit ||= 10;
     my @filters;
     
+    # [Changed by Claude under the guidance of Michael McClennen: the pattern is quoted.
+    # The last name was put into the SQL unquoted, so that a name with an apostrophe, such
+    # as "J O'Brien", got a 500 response, and the value could change the query.]
+    
     if ( $name =~ qr{ ^ ( [[:alpha:]] ) [.]? \s+ ( [[:alpha:][:blank:],.'-]+ ) }xs )
     {
-	push @filters, "p.name like '$1% $2'";
+	my $quoted = $dbh->quote("$1% $2");
+	push @filters, "p.name like $quoted";
     }
     
     else
@@ -409,7 +452,7 @@ sub auto_complete_prs {
     
     my $sql = "
 	SELECT person_no, name, country, institution, 'prs' as record_type
-	FROM person as p
+	FROM $TABLE{PERSON_DATA} as p
 	WHERE $filter_string
 	ORDER BY reversed_name asc LIMIT $limit";
     
@@ -439,12 +482,46 @@ sub generateQueryFilters {
     my $dbh = $self->{dbh};
     my @filters;
     
+    # [Changed by Claude under the guidance of Michael McClennen: the parameter 'id' is
+    # applied; it was ignored, so that every contributor was returned. Each value may be a
+    # person number, an identifier such as 'prs:4', or the identifier of a login account.
+    # The name filter is put in parentheses.]
+    
+    if ( $self->param_given('id') )
+    {
+	my (@person_nos, @wing_ids);
+	
+	foreach my $id ( $self->clean_param_list('id') )
+	{
+	    if ( $id =~ $IDRE{PRS} )
+	    {
+		push @person_nos, $2;
+	    }
+	    
+	    elsif ( $id =~ /^[A-Z0-9-]{10,80}$/i )
+	    {
+		push @wing_ids, $dbh->quote($id);
+	    }
+	    
+	    elsif ( defined $id && $id ne '' )
+	    {
+		$self->add_warning("bad value '$id' for 'id'");
+	    }
+	}
+	
+	my @clauses;
+	push @clauses, "p.person_no in (" . join(',', @person_nos) . ")" if @person_nos;
+	push @clauses, "wu.id in (" . join(',', @wing_ids) . ")" if @wing_ids;
+	
+	push @filters, @clauses ? "(" . join(' or ', @clauses) . ")" : "p.person_no = -1";
+    }
+    
     # Check for parameter 'name'
     
     if ( exists $self->{clean_params}{name} )
     {
 	my $name = $dbh->quote($self->{clean_params}{name});
-	push @filters, "name like $name or reversed_name like $name";
+	push @filters, "(p.name like $name or p.reversed_name like $name)";
     }
     
     return @filters;

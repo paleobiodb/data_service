@@ -10,8 +10,13 @@
 
 package Taxonomy;
 
-use TaxonDefs qw(%TAXON_TABLE %TAXON_RANK %RANK_STRING);
-use TableDefs qw($INTERVAL_MAP $OCC_MATRIX $SPEC_MATRIX $COLL_MATRIX);
+# [Changed by Claude under the guidance of Michael McClennen: every query names its tables
+# through %TABLE, rather than directly or through constants such as $OCC_MATRIX, which in
+# test mode named the real tables instead of the test tables.]
+
+use TaxonDefs qw(%TAXON_TABLE_SPEC %TAXON_RANK %RANK_STRING);
+use TableDefs qw(%TABLE);
+use CoreTableDefs;
 use ExternalIdent qw(%IDP);
 use Carp qw(carp croak);
 
@@ -49,20 +54,27 @@ taxonomy table named by C<$tree_table_name>.  As noted above, the main taxonomy 
 called I<taxon_trees>.  For now this is the only one defined, but others may be defined at some
 point.  The new definitions will need to be put into C<TaxonDefs.pm>.
 
+The fields TREE_TABLE, AUTH_TABLE, etc. of the new object hold table specifiers (keys to
+%TABLE), so the name of a table is C<$TABLE{$taxonomy-E<gt>{TREE_TABLE}}>.
+
 =cut
+
+# [Changed by Claude under the guidance of Michael McClennen: the table fields hold table
+# specifiers rather than table names, so that every query names its tables through %TABLE.
+# The field SCRATCH_TABLE is removed: the table ancestry_scratch is no longer used.]
 
 sub new {
 
     my ($class, $dbh, $table_name) = @_;
     
-    my $t = $TAXON_TABLE{$table_name};
+    my $t = $TAXON_TABLE_SPEC{$table_name};
     
     croak "unknown tree table '$table_name'" unless ref $t;
     croak "bad database handle" unless ref $dbh;
     
     my $self = { dbh => $dbh, 
 		 sql_string => '',
-		 TREE_TABLE => $table_name,
+		 TREE_TABLE => $t->{trees},
 		 SEARCH_TABLE => $t->{search},
 	         ATTRS_TABLE => $t->{attrs},
 		 AGES_TABLE => $t->{ages},
@@ -76,7 +88,6 @@ sub new {
 		 OP_CACHE => $t->{opcache},
 		 REFS_TABLE => $t->{refs},
 		 NAMES_TABLE => $t->{names},
-		 SCRATCH_TABLE => 'ancestry_scratch',
 	       };
         
     bless $self, $class;
@@ -173,7 +184,10 @@ my (%REF_OPTION) = ( ref_type => 1,
 		     ref_authent_by => 1,
 		     ref_touched_by => 1,
 		     ref_filters => 1,
-		     ref_tables => 1 );
+		     ref_tables => 1,
+		     # [Added by Claude under the guidance of Michael McClennen]
+		     count_id => 1,
+		     no_stream => 1 );
 
 my (%COMMON_OPTION) = ( taxa_created_after => 1,
 			taxa_created_before => 1,
@@ -444,8 +458,8 @@ sub list_taxa_simple {
     my $other_joins = $taxonomy->taxon_joins('t', $tables);
     $other_joins .= $taxonomy->ref_joins('a', $tables);
     
-    my $auth_table = $taxonomy->{AUTH_TABLE};
-    my $tree_table = $taxonomy->{TREE_TABLE};
+    my $auth_table = $TABLE{$taxonomy->{AUTH_TABLE}};
+    my $tree_table = $TABLE{$taxonomy->{TREE_TABLE}};
     
     $sql = "
 	SELECT $fields
@@ -566,8 +580,8 @@ sub list_subtree {
     my $other_joins = $taxonomy->taxon_joins('t', $tables);
     $other_joins .= $taxonomy->ref_joins('a', $tables);
     
-    my $auth_table = $taxonomy->{AUTH_TABLE};
-    my $tree_table = $taxonomy->{TREE_TABLE};
+    my $auth_table = $TABLE{$taxonomy->{AUTH_TABLE}};
+    my $tree_table = $TABLE{$taxonomy->{TREE_TABLE}};
     
     my $sql =  "SELECT $fields
 		FROM $auth_table as base JOIN $tree_table as tb using (orig_no)
@@ -757,8 +771,8 @@ sub list_taxa {
     my $order_expr = $taxonomy->taxon_order($rel, 'taxa', $options, $tables);
     my $limit_expr = $taxonomy->simple_limit($options);
     
-    my $auth_table = $taxonomy->{AUTH_TABLE};
-    my $tree_table = $taxonomy->{TREE_TABLE};
+    my $auth_table = $TABLE{$taxonomy->{AUTH_TABLE}};
+    my $tree_table = $TABLE{$taxonomy->{TREE_TABLE}};
     
     my $copy_exclusions;
     
@@ -1048,8 +1062,8 @@ sub list_taxa {
     elsif ( $rel eq 'occs' || $rel eq 'specs' )
     {
 	my $occs_table = $options->{table};
-	my $tree_table = $taxonomy->{TREE_TABLE};
-	my $lower_table = $taxonomy->{LOWER_TABLE};
+	my $tree_table = $TABLE{$taxonomy->{TREE_TABLE}};
+	my $lower_table = $TABLE{$taxonomy->{LOWER_TABLE}};
 	
 	croak "you must include the option 'table' if you specify rel = 'occs' or rel = 'specs'" unless $occs_table;
 	
@@ -1125,8 +1139,8 @@ sub find_common_taxa {
     my ($crown_id, $crown_lft, $crown_rgt);
     my ($pan_id);
     
-    my $ATTRS_TABLE = $taxonomy->{ATTRS_TABLE};
-    my $TREE_TABLE = $taxonomy->{TREE_TABLE};
+    my $ATTRS_TABLE = $TABLE{$taxonomy->{ATTRS_TABLE}};
+    my $TREE_TABLE = $TABLE{$taxonomy->{TREE_TABLE}};
     
     # We start by computing the ancestry of the specified base taxa.  The
     # following call will select into the temporary table 'ancestry_temp' the
@@ -1395,30 +1409,74 @@ sub list_associated {
     }
     
     my $dbh = $taxonomy->{dbh};
-    my $refs_table = $taxonomy->{REFS_TABLE};
-    my $auth_table = $taxonomy->{AUTH_TABLE};
-    my $tree_table = $taxonomy->{TREE_TABLE};
-    my $op_cache = $taxonomy->{OP_CACHE};
-    my $op_table = $taxonomy->{OP_TABLE};
+    my $refs_table = $TABLE{$taxonomy->{REFS_TABLE}};
+    my $auth_table = $TABLE{$taxonomy->{AUTH_TABLE}};
+    my $tree_table = $TABLE{$taxonomy->{TREE_TABLE}};
+    my $op_cache = $TABLE{$taxonomy->{OP_CACHE}};
+    my $op_table = $TABLE{$taxonomy->{OP_TABLE}};
     
     $rel = 'current' if $rel eq 'self';
     $rel = 'all_taxa' if $rel eq 'all_records' && $options->{current_only};
     
+    # For 'common', select the records associated with the common ancestor of the base
+    # taxa, found in the same way as for list_taxa.
+    # [Added by Claude under the guidance of Michael McClennen]
+    
+    if ( $rel eq 'common' || $rel eq 'common_ancestor' )
+    {
+	$base_string = $taxonomy->find_common_taxa($base_string, 'common', $options);
+	$rel = 'current';
+    }
+    
     my $auth_expr = 'a.taxon_no = t.spelling_no';
     
-    if ( $options->{all_variants} || $rel eq 'variants' || $rel eq 'all_records' || $select{refs_var} )
+    # The taxon filters must select the records associated with the names that taxa/list
+    # reports for the same parameters. When all name variants are reported, these are the
+    # variants themselves, which each query below joins as 'a'. Otherwise, they are the
+    # current spellings, or the exact names for rel 'exact', whose authority records are
+    # joined as 'ta' wherever a filter needs them. Selecting the references for name
+    # variants does not change which names are reported.
+    # [Changed by Claude under the guidance of Michael McClennen: the filters always
+    # used 'a', which is the variant that each query uses, so that for example a
+    # reference was selected by taxa_authorized_by if any variant was authorized by
+    # that person.]
+    
+    my $taxa_alias = 'ta';
+    my $reported_expr = 't.spelling_no';
+    
+    if ( $options->{all_variants} || $rel eq 'variants' || $rel eq 'all_records' )
     {
 	$inner_tables->{use_a} = 1;
+	$taxa_alias = 'a';
 	$rel = 'variants' if $rel eq 'exact' || $rel eq 'current';
 	$rel = 'all_taxa' if $rel eq 'all_records';
 	$auth_expr = 'a.orig_no = t.orig_no';
     }
     
+    elsif ( $select{refs_var} )
+    {
+	if ( $rel eq 'exact' )
+	{
+	    $reported_expr = 'base.taxon_no';
+	    $inner_tables->{rank_alias} = 'ta';
+	}
+	
+	$rel = 'variants' if $rel eq 'exact' || $rel eq 'current';
+	$auth_expr = 'a.orig_no = t.orig_no';
+    }
+    
     elsif ( $rel eq 'exact' )
     {
-	$inner_tables->{use_a} = 1;
+	$reported_expr = 'base.taxon_no';
+	$inner_tables->{rank_alias} = 'ta';
 	$auth_expr = 'a.taxon_no = base.taxon_no';
     }
+    
+    # The filter 'published' tests both the reference in which each reported name was
+    # published and the reference or opinion being listed. See taxon_filters.
+    # [Added by Claude under the guidance of Michael McClennen]
+    
+    $inner_tables->{published_alias} = $taxa_alias;
     
     # Set filter clauses based on the specified options
     
@@ -1434,7 +1492,7 @@ sub list_associated {
 	push @inner_filters, $taxonomy->ref_filters($options, $inner_tables);
 	push @inner_filters, $taxonomy->opinion_filters($options, $inner_tables)
 	    if $record_type eq 'opinions';
-	push @inner_filters, $taxonomy->common_filters($options, $inner_tables, 'a', 'r', 'oo');	
+	push @inner_filters, $taxonomy->common_filters($options, $inner_tables, $taxa_alias, 'r', 'oo');	
 	
 	$taxon_joins = "$auth_table as base JOIN $tree_table as t using (orig_no)\n";
 	$taxon_joins .= $taxonomy->taxon_joins('t', $inner_tables);
@@ -1447,7 +1505,7 @@ sub list_associated {
 	push @inner_filters, $taxonomy->ref_filters($options, $inner_tables);
 	push @inner_filters, $taxonomy->opinion_filters($options, $inner_tables)
 	    if $record_type eq 'opinions';
-	push @inner_filters, $taxonomy->common_filters($options, $inner_tables, 'a', 'r', 'oo');	
+	push @inner_filters, $taxonomy->common_filters($options, $inner_tables, $taxa_alias, 'r', 'oo');	
 	
 	if ( $rel eq 'parent' )
 	{
@@ -1469,7 +1527,7 @@ sub list_associated {
 	push @inner_filters, $taxonomy->ref_filters($options, $inner_tables);
 	push @inner_filters, $taxonomy->opinion_filters($options, $inner_tables)
 	    if $record_type eq 'opinions';
-	push @inner_filters, $taxonomy->common_filters($options, $inner_tables, 'a', 'r', 'oo');	
+	push @inner_filters, $taxonomy->common_filters($options, $inner_tables, $taxa_alias, 'r', 'oo');	
 	
 	my ($sel_field, $rel_field);
 	
@@ -1506,7 +1564,7 @@ sub list_associated {
 	push @inner_filters, $taxonomy->ref_filters($options, $inner_tables);
 	push @inner_filters, $taxonomy->opinion_filters($options, $inner_tables)
 	    if $record_type eq 'opinions';
-	push @inner_filters, $taxonomy->common_filters($options, $inner_tables, 'a', 'r', 'oo');	
+	push @inner_filters, $taxonomy->common_filters($options, $inner_tables, $taxa_alias, 'r', 'oo');	
 	
 	if ( $options->{immediate} )
 	{
@@ -1538,7 +1596,7 @@ sub list_associated {
 	push @inner_filters, $taxonomy->ref_filters($options, $inner_tables);
 	push @inner_filters, $taxonomy->opinion_filters($options, $inner_tables)
 	    if $record_type eq 'opinions';
-	push @inner_filters, $taxonomy->common_filters($options, $inner_tables, 'a', 'r', 'oo');	
+	push @inner_filters, $taxonomy->common_filters($options, $inner_tables, $taxa_alias, 'r', 'oo');	
 	push @inner_filters, '1=1' unless @inner_filters;
 	
 	$taxon_joins = "ancestry_temp as base JOIN $tree_table as t using (orig_no)\n";
@@ -1550,7 +1608,7 @@ sub list_associated {
 	push @inner_filters, $taxonomy->taxon_filters($options, $inner_tables);
 	push @inner_filters, $taxonomy->ref_filters($options, $inner_tables);
 	push @inner_filters, $taxonomy->opinion_filters($options, $inner_tables);
-	push @inner_filters, $taxonomy->common_filters($options, $inner_tables, 'a', 'r', 'oo');	
+	push @inner_filters, $taxonomy->common_filters($options, $inner_tables, $taxa_alias, 'r', 'oo');	
 	push @inner_filters, '1=1' unless @inner_filters;
 	
 	$other_joins = $taxonomy->opinion_joins('o', $inner_tables);
@@ -1561,7 +1619,7 @@ sub list_associated {
     {
 	push @inner_filters, $taxonomy->taxon_filters($options, $inner_tables);
 	push @inner_filters, $taxonomy->ref_filters($options, $inner_tables);
-	push @inner_filters, $taxonomy->common_filters($options, $inner_tables, 'a', 'r');	
+	push @inner_filters, $taxonomy->common_filters($options, $inner_tables, $taxa_alias, 'r');	
 	push @inner_filters, '1=1' unless @inner_filters;
 	
 	$other_joins = $taxonomy->ref_joins('r', $inner_tables);
@@ -1570,8 +1628,8 @@ sub list_associated {
     elsif ( $rel eq 'occs' || $rel eq 'specs' )
     {
 	my $occs_table = $options->{table};
-	my $tree_table = $taxonomy->{TREE_TABLE};
-	my $lower_table = $taxonomy->{LOWER_TABLE};
+	my $tree_table = $TABLE{$taxonomy->{TREE_TABLE}};
+	my $lower_table = $TABLE{$taxonomy->{LOWER_TABLE}};
 	
 	croak "you must include the option 'table' if you specify rel = 'occs' or rel = 'specs'" unless $occs_table;
 	
@@ -1579,12 +1637,20 @@ sub list_associated {
 	
 	$auth_expr = 'a.taxon_no = list.taxon_no' unless $options->{all_variants};
 	
-	push @inner_filters, $taxonomy->taxon_filters($options, $inner_tables);
+	# The filter generated by taxon_filters for 'depth' needs the table 'tb', which
+	# this query does not have. So 'depth' is applied by depth_filter instead.
+	# [Changed by Claude under the guidance of Michael McClennen]
+	
+	my $filter_options = { %$options };
+	delete $filter_options->{depth};
+	
+	push @inner_filters, $taxonomy->taxon_filters($filter_options, $inner_tables);
+	push @inner_filters, $taxonomy->depth_filter($base_nos, $options);
 	push @inner_filters, $taxonomy->range_filter($base_string);
 	push @inner_filters, $taxonomy->exclusion_filters($base_nos);
 	push @inner_filters, $taxonomy->ref_filters($options, $inner_tables);
 	push @inner_filters, $taxonomy->opinion_filters($options, $inner_tables);
-	push @inner_filters, $taxonomy->common_filters($options, $inner_tables, 'a', 'r', 'oo');
+	push @inner_filters, $taxonomy->common_filters($options, $inner_tables, $taxa_alias, 'r', 'oo');
 	push @inner_filters, "1=1" unless @inner_filters;
 	
 	$taxon_joins = "taxa_list as list JOIN $tree_table as t using (orig_no)\n";
@@ -1606,6 +1672,23 @@ sub list_associated {
     # information necessary to make up the result records.
     
     my ($sql);
+    
+    # The joins needed by the taxon filters, for the reference queries below that do not
+    # start with $taxon_joins. These must come after the tables 't' and 'a' are joined.
+    # [Added by Claude under the guidance of Michael McClennen]
+    
+    my $filter_joins = $taxonomy->taxon_joins('t', $inner_tables);
+    
+    # If any filter uses the authority records of the reported names, join them as 'ta'.
+    # [Added by Claude under the guidance of Michael McClennen]
+    
+    if ( grep { /\bta\./ } @inner_filters )
+    {
+	my $ta_join = "\t\tLEFT JOIN $auth_table as ta on ta.taxon_no = $reported_expr\n";
+	
+	$taxon_joins .= $ta_join if $taxon_joins;
+	$filter_joins .= $ta_join;
+    }
     
     # If we were asked to return opinions, construct the query and then execute it.
     
@@ -1662,12 +1745,21 @@ sub list_associated {
 		$force = " force index ($1)";
 	    }
 	    
-	    my $query_core = "$op_cache as o
+	    # The same is true for the order by identifier, which is the default for
+	    # opinions/list. [Added by Claude under the guidance of Michael McClennen]
+	    
+	    my $force_o = $order_expr && $order_expr =~ /^order by o\.opinion_no/i
+		? " force index (opinion_no)" : '';
+	    
+	    my $query_core = "$op_cache as o$force_o
 			JOIN $op_table as oo$force using (opinion_no)
 			JOIN $auth_table as a on a.taxon_no = o.child_spelling_no
 			LEFT JOIN $tree_table as t on t.orig_no = o.orig_no
 			LEFT JOIN $refs_table as r on r.reference_no = o.reference_no
-			$other_joins";
+			$other_joins
+			$filter_joins";
+	    # [Changed by Claude under the guidance of Michael McClennen: $filter_joins
+	    # added, for the filters that need other taxon tables.]
 	    
 	    # If the order and limit expressions can be applied here, as opposed to the outer
 	    # query, do so.  NOTE: Currently, as of 2016-05-10, all of of the available orderings
@@ -1872,7 +1964,7 @@ sub list_associated {
 			LEFT JOIN $tree_table as t on t.orig_no = base.orig_no
 			LEFT JOIN $auth_table as a on a.taxon_no = o.child_spelling_no
 			LEFT JOIN $auth_table as ap on ap.taxon_no = o.parent_spelling_no
-			LEFT JOIN refs as r on r.reference_no = o.reference_no
+			LEFT JOIN $TABLE{$taxonomy->{REFS_TABLE}} as r on r.reference_no = o.reference_no
 		$outer_joins
 		GROUP BY opinion_no $additional";
 	
@@ -1896,6 +1988,11 @@ sub list_associated {
     my $temp = $ENV{KEEP_TEMPS} ? '' : 'TEMPORARY';
     $PBData::DROP_TABLE = 'ref_collect';
     
+    # This table is InnoDB rather than memory, because for a large taxon such as
+    # Mollusca it holds a row for every occurrence and would exceed the size limit for
+    # memory tables.
+    # [Changed by Claude under the guidance of Michael McClennen]
+    
     $dbh->do("CREATE $temp TABLE ref_collect (
 		reference_no int unsigned not null,
 		ref_type varchar(10),
@@ -1909,7 +2006,7 @@ sub list_associated {
 		specimen_no int unsigned null,
 		collection_no int unsigned null,
 		UNIQUE KEY (reference_no, ref_type, taxon_no, orig_no, unclass_no, class_no, 
-			occurrence_no, specimen_no, collection_no)) engine=memory");
+			occurrence_no, specimen_no, collection_no)) engine=InnoDB");
     
     if ( $select{refs_auth} || $select{refs_var} )
     {
@@ -1923,7 +2020,8 @@ sub list_associated {
 	    ? "$refs_table as r
 			JOIN $auth_table as a using (reference_no)
 			JOIN $tree_table as t using (orig_no)
-			$other_joins"
+			$other_joins
+			$filter_joins"
 	    : "$taxon_joins
 			JOIN $auth_table as a on $auth_expr
 			JOIN $refs_table as r on r.reference_no = a.reference_no";
@@ -1976,7 +2074,8 @@ sub list_associated {
 		? "$refs_table as r
 			JOIN $op_cache as o using (reference_no)
 			JOIN $auth_table as a on a.taxon_no = o.child_spelling_no
-			JOIN $tree_table as t on t.orig_no = o.orig_no"
+			JOIN $tree_table as t on t.orig_no = o.orig_no
+			$filter_joins"
 		: "$taxon_joins
 			JOIN $op_cache as o on $join_condition
 			JOIN $auth_table as a on a.taxon_no = o.child_spelling_no
@@ -2000,39 +2099,23 @@ sub list_associated {
 	    $dbh->do($sql);
 	    # push @sql_strings, $sql;
 	    
-	    my $query_core_2 = $rel eq 'all_taxa'
-		? "$refs_table as r
-			JOIN $op_cache as o using (reference_no)
-			JOIN $auth_table as a on a.orig_no = o.orig_no and a.reference_no = o.reference_no
-			JOIN $tree_table as t on t.orig_no = o.orig_no"
-		: "$taxon_joins
-			JOIN $op_cache as o on $join_condition
-			JOIN $auth_table as a on a.orig_no = o.orig_no and a.reference_no = o.reference_no
-			JOIN $refs_table as r on r.reference_no = o.reference_no";
-	    
-	    $sql = "INSERT IGNORE INTO ref_collect
-		SELECT o.reference_no, $type as ref_type, o.child_spelling_no as taxon_no, t.orig_no,
-			null as auth_no, null as var_no,
-			max(if(o.opinion_no = t.opinion_no, null, o.opinion_no)) as unclass_no,
-			max(if(o.opinion_no = t.opinion_no, o.opinion_no, null)) as class_no,
-			null as occurrence_no, null as specimen_no, null as collection_no
-		FROM $query_core
-		WHERE $inner_filters
-		GROUP BY o.reference_no, o.opinion_no";
-	    
-	    if ( ref $options->{debug_out} eq 'CODE' )
-	    {
-		&{$options->{debug_out}}("$sql\n");
-	    }
-	    
-	    $dbh->do($sql);
-	    # push @sql_strings, $sql;
+	    # [Removed by Claude under the guidance of Michael McClennen: a second
+	    # query, which joined the authority records entered from the same
+	    # reference as each opinion. It used $query_core by mistake, so it only
+	    # repeated the query above. With the intended join, it would have added
+	    # references for taxa that taxa/list does not report for the same
+	    # parameters.]
 	}
     }
     
     if ( $select{refs_occs} )
     {
-	my @occs_filters = grep { $_ !~ qr{^t.accepted_no = t.(synonym_no|orig_no)$} } @inner_filters;
+	# All of the taxon filters apply here, including taxon_status, so that the
+	# references are those of the taxa that taxa/list reports for the same
+	# parameters. [Changed by Claude under the guidance of Michael McClennen:
+	# the filters for 'valid', 'accepted', and 'senior' were removed here.]
+	
+	my @occs_filters = @inner_filters;
 	push @occs_filters, $taxonomy->refno_filter($options, 'm');
 	push @occs_filters, $taxonomy->extra_filters($options);
 	push @occs_filters, $taxonomy->occ_filters($options, 'm');
@@ -2048,23 +2131,38 @@ sub list_associated {
 	if ( $rel eq 'all_taxa' )
 	{
 	    $query_core = "$refs_table as r
-			JOIN $OCC_MATRIX as m using (reference_no)
+			JOIN $TABLE{OCCURRENCE_MATRIX} as m using (reference_no)
 			JOIN $tree_table as t using (orig_no)
-			JOIN $auth_table as a on a.taxon_no = m.taxon_no"
+			JOIN $auth_table as a on a.taxon_no = m.taxon_no
+			$filter_joins"
 	}
 	elsif ( $rel eq 'occs' || $rel eq 'specs' )
 	{
 	    my $occs_table = $options->{table};
+	    
+	    # The list of occurrences can hold more than one identification of each,
+	    # for the parameter 'idtype'. Only the identifications in the list are
+	    # used, so that for example with 'idtype=all' the other identifications of
+	    # an occurrence that was reidentified into the base taxon are left out. The
+	    # list of specimens holds the taxa of the specimens, so it is joined by
+	    # occurrence alone.
+	    # [Changed by Claude under the guidance of Michael McClennen]
+	    
+	    my $list_join = $rel eq 'occs'
+		? "on m.occurrence_no = list.occurrence_no and m.taxon_no = list.taxon_no"
+		: "using (occurrence_no)";
+	    
 	    $query_core = "$occs_table as list
-			JOIN $OCC_MATRIX as m using (occurrence_no)
+			JOIN $TABLE{OCCURRENCE_MATRIX} as m $list_join
 			JOIN $tree_table as t on t.orig_no = m.orig_no
 			JOIN $auth_table as a on a.taxon_no = m.taxon_no
-			JOIN $refs_table as r on r.reference_no = m.reference_no";
+			JOIN $refs_table as r on r.reference_no = m.reference_no
+			$filter_joins";
 	}
 	else
 	{
 	    $query_core = " $taxon_joins
-			JOIN $OCC_MATRIX as m on m.orig_no = t.orig_no
+			JOIN $TABLE{OCCURRENCE_MATRIX} as m on m.orig_no = t.orig_no
 			JOIN $auth_table as a on a.taxon_no = m.taxon_no
 			JOIN $refs_table as r on r.reference_no = m.reference_no";
 	}
@@ -2088,7 +2186,12 @@ sub list_associated {
     
     if ( $select{refs_specs} )
     {
-	my @occs_filters = grep { $_ !~ qr{^t.accepted_no = t.(synonym_no|orig_no)$} } @inner_filters;
+	# All of the taxon filters apply here, including taxon_status, so that the
+	# references are those of the taxa that taxa/list reports for the same
+	# parameters. [Changed by Claude under the guidance of Michael McClennen:
+	# the filters for 'valid', 'accepted', and 'senior' were removed here.]
+	
+	my @occs_filters = @inner_filters;
 	push @occs_filters, $taxonomy->refno_filter($options, 'ss');
 	push @occs_filters, $taxonomy->extra_filters($options);
 	push @occs_filters, $taxonomy->occ_filters($options, 'ss');
@@ -2100,33 +2203,44 @@ sub list_associated {
 	if ( $rel eq 'all_taxa' )
 	{
 	    $query_core = "$refs_table as r
-			JOIN $SPEC_MATRIX as ss using (reference_no)
+			JOIN $TABLE{SPECIMEN_MATRIX} as ss using (reference_no)
 			JOIN $tree_table as t on t.orig_no = ss.orig_no
-			JOIN $auth_table as a on a.taxon_no = ss.taxon_no";
+			JOIN $auth_table as a on a.taxon_no = ss.taxon_no
+			$filter_joins";
 	}
 	elsif ( $rel eq 'occs' )
 	{
 	    my $occs_table = $options->{table};
 	    $query_core = "$occs_table as list
-			JOIN $SPEC_MATRIX as ss using (occurrence_no)
+			JOIN $TABLE{SPECIMEN_MATRIX} as ss using (occurrence_no)
 			JOIN $tree_table as t on t.orig_no = ss.orig_no
 			JOIN $auth_table as a on a.taxon_no = ss.taxon_no
-			JOIN $refs_table as r on r.reference_no = ss.reference_no";
+			JOIN $refs_table as r on r.reference_no = ss.reference_no
+			$filter_joins";
 	}
 	elsif ( $rel eq 'specs' )
 	{
+	    # The occurrence matrix is joined with a left join, so that the references of
+	    # specimens that have no occurrence are included. [Changed by Claude under the
+	    # guidance of Michael McClennen: it was an inner join.]
+	    # The specimen matrix is joined on the identifications in the list, as for
+	    # the occurrences above.
+	    # [Changed by Claude under the guidance of Michael McClennen]
+	    
 	    my $specs_table = $options->{table};
 	    $query_core = "$specs_table as list
-			JOIN $OCC_MATRIX as m using (occurrence_no)
-			JOIN $SPEC_MATRIX as ss using (specimen_no)
+			LEFT JOIN $TABLE{OCCURRENCE_MATRIX} as m using (occurrence_no)
+			JOIN $TABLE{SPECIMEN_MATRIX} as ss on ss.specimen_no = list.specimen_no
+				and ss.taxon_no = list.taxon_no
 			JOIN $tree_table as t on t.orig_no = ss.orig_no
 			JOIN $auth_table as a on a.taxon_no = ss.taxon_no
-			JOIN $refs_table as r on r.reference_no = ss.reference_no";
+			JOIN $refs_table as r on r.reference_no = ss.reference_no
+			$filter_joins";
 	}
 	else
 	{
 	    $query_core = " $taxon_joins
-			JOIN $SPEC_MATRIX as ss on ss.orig_no = t.orig_no
+			JOIN $TABLE{SPECIMEN_MATRIX} as ss on ss.orig_no = t.orig_no
 			JOIN $auth_table as a on a.taxon_no = ss.taxon_no
 			JOIN $refs_table as r on r.reference_no = ss.reference_no";
 	}
@@ -2150,7 +2264,12 @@ sub list_associated {
     
     if ( $select{refs_colls} && $record_type ne 'taxa' )
     {
-	my @colls_filters = grep { $_ !~ qr{^t.accepted_no = t.(synonym_no|orig_no)$} } @inner_filters;
+	# All of the taxon filters apply here, including taxon_status, so that the
+	# references are those of the taxa that taxa/list reports for the same
+	# parameters. [Changed by Claude under the guidance of Michael McClennen:
+	# the filters for 'valid', 'accepted', and 'senior' were removed here.]
+	
+	my @colls_filters = @inner_filters;
 	push @colls_filters, $taxonomy->refno_filter($options, 'c');
 	push @colls_filters, $taxonomy->extra_filters($options);
 	push @colls_filters, $taxonomy->occ_filters($options, 'm');
@@ -2159,26 +2278,39 @@ sub list_associated {
 	
 	my $query_core;
 	
+	# The taxon filters apply to the taxa of the occurrences in each collection,
+	# so the tables 't' and 'a' are joined on those occurrences, as in the
+	# occurrence query above. For all_taxa they are left joins, so that every
+	# collection is still selected when there are no filters.
+	# [Changed by Claude under the guidance of Michael McClennen]
+	
 	if ( $rel eq 'all_taxa' )
 	{
 	    $query_core = "$refs_table as r
-			JOIN $COLL_MATRIX as c using (reference_no)
-			JOIN $OCC_MATRIX as m using (collection_no)";
+			JOIN $TABLE{COLLECTION_MATRIX} as c using (reference_no)
+			JOIN $TABLE{OCCURRENCE_MATRIX} as m using (collection_no)
+			LEFT JOIN $tree_table as t on t.orig_no = m.orig_no
+			LEFT JOIN $auth_table as a on a.taxon_no = m.taxon_no
+			$filter_joins";
 	}
 	elsif ( $rel eq 'occs' )
 	{
 	    my $occs_table = $options->{table};
 	    $query_core = "$occs_table as list
-			JOIN $OCC_MATRIX as m using (occurrence_no)
-			JOIN $COLL_MATRIX as c using (collection_no)
+			JOIN $TABLE{OCCURRENCE_MATRIX} as m on m.occurrence_no = list.occurrence_no
+				and m.taxon_no = list.taxon_no
+			JOIN $TABLE{COLLECTION_MATRIX} as c using (collection_no)
 			JOIN $tree_table as t on t.orig_no = m.orig_no
-			JOIN $refs_table as r on r.reference_no = c.reference_no";
+			JOIN $auth_table as a on a.taxon_no = m.taxon_no
+			JOIN $refs_table as r on r.reference_no = c.reference_no
+			$filter_joins";
 	}
 	else
 	{
 	    $query_core = " $taxon_joins
-			JOIN $OCC_MATRIX as m on m.orig_no = t.orig_no
-			JOIN $COLL_MATRIX as c using (collection_no)
+			JOIN $TABLE{OCCURRENCE_MATRIX} as m on m.orig_no = t.orig_no
+			JOIN $auth_table as a on a.taxon_no = m.taxon_no
+			JOIN $TABLE{COLLECTION_MATRIX} as c using (collection_no)
 			JOIN $refs_table as r on r.reference_no = c.reference_no";	
 	}
 	
@@ -2221,7 +2353,7 @@ sub list_associated {
 	
 	$sql = "SELECT $count_expr $query_fields
 		FROM ref_collect as base
-			LEFT JOIN refs as r using (reference_no)
+			LEFT JOIN $TABLE{$taxonomy->{REFS_TABLE}} as r using (reference_no)
 			LEFT JOIN $tree_table as t using (orig_no)
 			LEFT JOIN $auth_table as a using (taxon_no)
 			$outer_joins
@@ -2252,15 +2384,50 @@ sub list_associated {
 	
 	# my $outer_joins = $taxonomy->ref_joins('r', $outer_tables);
 	
+	# The counts for the block 'counts' come from the reference summary table.
+	# [Added by Claude under the guidance of Michael McClennen]
+	
+	my $outer_joins = $outer_tables->{rs}
+	    ? "LEFT JOIN $TABLE{OCC_REF_SUMMARY} as rs using (reference_no)" : '';
+	
+	# The counts for the block 'collcounts' are the occurrences (including
+	# reidentifications) and specimens entered from each reference in the collection
+	# given by 'count_id', as for refs/single.
+	# [Added by Claude under the guidance of Michael McClennen]
+	
+	if ( $outer_tables->{rcco} && $options->{count_id} )
+	{
+	    my $coll_id = $options->{count_id};
+	    
+	    croak "bad value '$coll_id' for option 'count_id'\n" unless $coll_id =~ /^\d+$/;
+	    
+	    $outer_joins .= "
+		LEFT JOIN (SELECT rcca.reference_no, count(*) as n_occs
+			FROM (SELECT reference_no, occurrence_no FROM $TABLE{OCCURRENCE_DATA}
+				WHERE collection_no = $coll_id
+			      UNION DISTINCT SELECT reference_no, occurrence_no FROM $TABLE{REID_DATA}
+				WHERE collection_no = $coll_id) as rcca
+			GROUP BY reference_no) as rcco on rcco.reference_no = r.reference_no
+		LEFT JOIN (SELECT rxs.reference_no, count(*) as n_specs
+			FROM $TABLE{OCCURRENCE_DATA} as rxo JOIN $TABLE{SPECIMEN_DATA} as rxs using (occurrence_no)
+			WHERE collection_no = $coll_id GROUP BY reference_no) as rccs
+			on rccs.reference_no = r.reference_no";
+	}
+	
 	$sql = "SELECT $count_expr $query_fields
-		FROM ref_collect as base JOIN refs as r using (reference_no)
+		FROM ref_collect as base JOIN $TABLE{$taxonomy->{REFS_TABLE}} as r using (reference_no)
+			$outer_joins
 		GROUP BY reference_no $order_expr $limit_expr";
 	
-	return $taxonomy->execute_query( $sql, { record_type => $record_type, 
+	# [Changed by Claude under the guidance of Michael McClennen: the option
+	# 'no_stream' is passed on.]
+	
+	return $taxonomy->execute_query( $sql, { record_type => $record_type,
 						 return_type => $return_type,
 						 sql_strings => \@sql_strings,
 						 debug_mode => $options->{debug_mode},
-						 count => $options->{count} } );
+						 count => $options->{count},
+						 no_stream => $options->{no_stream} } );
     }
 }
 
@@ -2284,8 +2451,8 @@ sub generate_taxa_list {
     my ($taxonomy, $occs_table, $options, $sql_listref) = @_;
     
     my $dbh = $taxonomy->{dbh};
-    my $tree_table = $taxonomy->{TREE_TABLE};
-    my $lower_table = $taxonomy->{LOWER_TABLE};
+    my $tree_table = $TABLE{$taxonomy->{TREE_TABLE}};
+    my $lower_table = $TABLE{$taxonomy->{LOWER_TABLE}};
     
     my $sql;
     
@@ -2476,8 +2643,13 @@ sub execute_query {
 	
 	elsif ( $return_type eq 'stmt' )
 	{
+	    # [Changed by Claude under the guidance of Michael McClennen: with the
+	    # parameter 'no_stream', the result is read all at once, so that other
+	    # queries can be run on the same connection while the records are being
+	    # processed.]
+	    
 	    $sth = $dbh->prepare($sql);
-	    $sth->{mariadb_use_result} = 1 unless $params->{count};
+	    $sth->{mariadb_use_result} = 1 unless $params->{count} || $params->{no_stream};
 	    $sth->execute();
 	}
 	
@@ -2652,9 +2824,9 @@ sub resolve_names {
     
     my $sql_base = "
 	SELECT $fields
-	FROM taxon_search as s join taxon_trees as t using (orig_no)
-		join taxon_attrs as v using (orig_no)
-		join authorities as a using (taxon_no)
+	FROM $TABLE{$taxonomy->{SEARCH_TABLE}} as s join $TABLE{$taxonomy->{TREE_TABLE}} as t using (orig_no)
+		join $TABLE{$taxonomy->{ATTRS_TABLE}} as v using (orig_no)
+		join $TABLE{$taxonomy->{AUTH_TABLE}} as a using (taxon_no)
 	WHERE ";
 	
     my $sql_order = "GROUP BY s.taxon_no ORDER BY v.n_occs desc, s.is_current desc, s.is_exact desc, t.lft asc";
@@ -2863,9 +3035,30 @@ sub resolve_names {
 	    }
 	    
 	    push @clauses, "($range_clause)" if $range_clause;
-	    # push @clauses, "common = ''";
 	    
-	    my $sql = $sql_base . join(' and ', @clauses) . "\n" . $sql_order . " " . $sql_limit;
+	    # [Changed by Claude under the guidance of Michael McClennen: this clause
+	    # had been commented out by mistake, so a scientific name matched common
+	    # names too.]
+	    
+	    push @clauses, "s.common = ''";
+	    
+	    # A species name may match several variants of the same taxon, because a name
+	    # with a subgenus is also listed in taxon_search without it. They are equal in
+	    # every column of the ordering, so the one returned was arbitrary. If the name
+	    # has no wildcards, the variant whose full name is the name given comes first.
+	    # [Added by Claude under the guidance of Michael McClennen: 'Ranella bufo'
+	    # gave 'Ranella (Biplex) bufo'.]
+	    
+	    my $order = $sql_order;
+	    my $full_name = $main . ($subgenus ? " ($subgenus)" : '') . ($species ? " $species" : '');
+	    
+	    unless ( $full_name =~ /[%_]/ )
+	    {
+		my $quoted = $dbh->quote($full_name);
+		$order =~ s/s[.]is_current desc, /s.is_current desc, (s.full_name = $quoted) desc, /;
+	    }
+	    
+	    my $sql = $sql_base . join(' and ', @clauses) . "\n" . $order . " " . $sql_limit;
 	    
 	    $taxonomy->{sql_string} .= $sql;
 	    $taxonomy->{sql_string} .= "\n\n";
@@ -3246,9 +3439,9 @@ sub lookup_base {
 	
 	my $sql = "
 		SELECT t.orig_no, t.lft, t.rgt, (taxon_rank + 0) as taxon_rank
-		FROM taxon_search as s JOIN taxon_trees as t1 using (orig_no)
-			JOIN taxon_trees as t on t.orig_no = t1.synonym_no
-			JOIN taxon_attrs as v on v.orig_no = t.orig_no
+		FROM $TABLE{$taxonomy->{SEARCH_TABLE}} as s JOIN $TABLE{$taxonomy->{TREE_TABLE}} as t1 using (orig_no)
+			JOIN $TABLE{$taxonomy->{TREE_TABLE}} as t on t.orig_no = t1.synonym_no
+			JOIN $TABLE{$taxonomy->{ATTRS_TABLE}} as v on v.orig_no = t.orig_no
 		WHERE taxon_name like $quoted and taxon_rank > 5 $range_clause
 		GROUP BY orig_no
 		ORDER BY v.taxon_size desc LIMIT 1";
@@ -3279,8 +3472,8 @@ sub lookup_base {
     
     my $sql = "
 	SELECT t.lft, t.rgt
-	FROM taxon_search as s JOIN taxon_trees as t1 using (orig_no)
-		JOIN taxon_trees as t on t.orig_no = t1.synonym_no
+	FROM $TABLE{$taxonomy->{SEARCH_TABLE}} as s JOIN $TABLE{$taxonomy->{TREE_TABLE}} as t1 using (orig_no)
+		JOIN $TABLE{$taxonomy->{TREE_TABLE}} as t on t.orig_no = t1.synonym_no
 	WHERE taxon_name like $quoted and taxon_rank > 5 $range_clause
 	GROUP BY t.orig_no";
     
@@ -3358,8 +3551,8 @@ sub generate_id_string {
 	if ( $base->{type} eq 'txn' && $base->{num} > 0 && $exact )
 	{
 	    my $dbh = $taxonomy->{dbh};
-	    my $TREE_TABLE = $taxonomy->{TREE_TABLE};
-	    my $AUTH_TABLE = $taxonomy->{AUTH_TABLE};
+	    my $TREE_TABLE = $TABLE{$taxonomy->{TREE_TABLE}};
+	    my $AUTH_TABLE = $TABLE{$taxonomy->{AUTH_TABLE}};
 	    my $num = $base->{taxon_no} // '0';
 	    
 	    my ($taxon_no) = $dbh->selectrow_array("
@@ -3409,8 +3602,8 @@ sub generate_id_string {
 		if ( $t->{type} eq 'txn' && $t->{num} > 0 && $exact )
 		{
 		    $dbh //= $taxonomy->{dbh};
-		    $TREE_TABLE //= $taxonomy->{TREE_TABLE};
-		    $AUTH_TABLE //= $taxonomy->{AUTH_TABLE};
+		    $TREE_TABLE //= $TABLE{$taxonomy->{TREE_TABLE}};
+		    $AUTH_TABLE //= $TABLE{$taxonomy->{AUTH_TABLE}};
 		    my $num = $t->{taxon_no} // '0';
 		    
 		    my ($taxon_no) = $dbh->selectrow_array("
@@ -3649,8 +3842,8 @@ sub immediate_filters {
     
     my $dbh = $taxonomy->{dbh};
     
-    my $auth_table = $taxonomy->{AUTH_TABLE};
-    my $tree_table = $taxonomy->{TREE_TABLE};
+    my $auth_table = $TABLE{$taxonomy->{AUTH_TABLE}};
+    my $tree_table = $TABLE{$taxonomy->{TREE_TABLE}};
     
     my $sql = "SELECT t.lft, t.rgt, t.orig_no as junior_no, tb.orig_no as senior_no
 	FROM $auth_table as base JOIN $tree_table as tb using (orig_no)
@@ -3713,8 +3906,8 @@ sub range_filter {
     
     my $dbh = $taxonomy->{dbh};
     
-    my $auth_table = $taxonomy->{AUTH_TABLE};
-    my $tree_table = $taxonomy->{TREE_TABLE};
+    my $auth_table = $TABLE{$taxonomy->{AUTH_TABLE}};
+    my $tree_table = $TABLE{$taxonomy->{TREE_TABLE}};
     
     my $sql = "	SELECT t.lft, t.rgt
 		FROM $auth_table as a JOIN $tree_table as t using (orig_no)
@@ -3729,6 +3922,55 @@ sub range_filter {
     my $range_string = join( ' or ', @ranges );
     
     return @ranges == 1 ? $range_string : "($range_string)";
+}
+
+
+# depth_filter ( base, options )
+# 
+# If the option 'depth' is given, return a filter expression that selects the taxa in the
+# subtree of any of the specified base taxa, no more than that many levels below it. The
+# subtrees and depths are computed as for the relationship 'all_children'. This is used
+# for queries that do not join the base taxa as 'tb'. Excluded taxa are ignored.
+# [Added by Claude under the guidance of Michael McClennen]
+
+sub depth_filter {
+    
+    my ($taxonomy, $base, $options) = @_;
+    
+    return unless defined $options->{depth} && $options->{depth} ne '';
+    
+    croak "bad value '$options->{depth}' for option 'depth'\n"
+	unless $options->{depth} =~ qr{ ^ [0-9]+ $ }xs;
+    
+    my $max_depth = $options->{depth} + 0;
+    
+    # If there are no base taxa, no taxa are selected.
+    
+    my $id_string = $taxonomy->generate_id_string($base);
+    
+    return "0=1" unless $id_string;
+    
+    my $dbh = $taxonomy->{dbh};
+    
+    my $auth_table = $TABLE{$taxonomy->{AUTH_TABLE}};
+    my $tree_table = $TABLE{$taxonomy->{TREE_TABLE}};
+    
+    my $range_table = $options->{immediate} ? 'tb' : 'tb2';
+    
+    my $sql = "	SELECT $range_table.lft, $range_table.rgt, tb.depth
+		FROM $auth_table as a JOIN $tree_table as tb using (orig_no)
+			JOIN $tree_table as tb2 on tb2.orig_no = tb.synonym_no
+		WHERE a.taxon_no in ($id_string)
+		GROUP BY tb.orig_no";
+    
+    my $rows = $dbh->selectall_arrayref($sql, { Slice => {} });
+    
+    return "0=1" unless ref $rows eq 'ARRAY' && @$rows;
+    
+    my @ranges = map { "t.lft between $_->{lft} and $_->{rgt} and " .
+			   "t.depth <= " . ($_->{depth} + $max_depth) } @$rows;
+    
+    return '(' . join(' or ', map { "($_)" } @ranges) . ')';
 }
 
 
@@ -3949,9 +4191,13 @@ sub taxon_filters {
 	{
 	    my $rank_string = join( q{,}, @ranks );
 	    
-	    if ( $tables_ref->{use_a} )
+	    # The rank of the authority record joined as 'rank_alias', if one is given.
+	    # [Changed by Claude under the guidance of Michael McClennen]
+	    
+	    if ( $tables_ref->{use_a} || $tables_ref->{rank_alias} )
 	    {
-		push @rank_filters, "(a.taxon_rank + 0) in ($rank_string)";
+		my $ra = $tables_ref->{rank_alias} || 'a';
+		push @rank_filters, "($ra.taxon_rank + 0) in ($rank_string)";
 	    }
 	    
 	    else
@@ -4142,7 +4388,32 @@ sub taxon_filters {
 	}
     }
     
-    if ( $options->{published} )
+    # [Changed by Claude under the guidance of Michael McClennen: if 'published_alias' is
+    # given, as by list_associated, 'yes' selects the records whose own reference 'r' is
+    # published and whose taxon was named in a published reference, and 'no' selects all
+    # of the others. The taxon's reference is that of the authority record joined under
+    # that alias, tested in a subquery because that record may be joined after the joins
+    # that the filters need.]
+    
+    if ( $options->{published} && $tables_ref->{published_alias} )
+    {
+	my $ref_expr = "$tables_ref->{published_alias}.reference_no";
+	my $unpublished = "SELECT * FROM $TABLE{$taxonomy->{REFS_TABLE}} as pr " .
+	    "WHERE pr.reference_no = $ref_expr and pr.publication_type = 'unpublished'";
+	
+	if ( $options->{published} eq 'yes' )
+	{
+	    push @filters, "not exists ($unpublished)",
+		"(r.publication_type <> 'unpublished' or r.publication_type is null)";
+	}
+	
+	elsif ( $options->{published} eq 'no' )
+	{
+	    push @filters, "(exists ($unpublished) or r.publication_type = 'unpublished')";
+	}
+    }
+    
+    elsif ( $options->{published} )
     {
 	if ( $options->{published} eq 'yes' )
 	{
@@ -4171,15 +4442,19 @@ sub rank_filter {
     
     my ($taxonomy, $rank, $type, $tables_ref) = @_;
     
+    # [Changed by Claude under the guidance of Michael McClennen: the rank of the
+    # authority record joined as 'rank_alias' is used, if one is given.]
+    
     my $prefix = '';
     
     if ( $RANK_STRING{$rank} )
     {
 	if ( $type eq 'single' )
 	{
-	    if ( $tables_ref->{use_a} )
+	    if ( $tables_ref->{use_a} || $tables_ref->{rank_alias} )
 	    {
-		return "(a.taxon_rank + 0) = $rank";
+		my $ra = $tables_ref->{rank_alias} || 'a';
+		return "($ra.taxon_rank + 0) = $rank";
 	    }
 	    
 	    else
@@ -4209,9 +4484,10 @@ sub rank_filter {
     
     # Now construct the filter.
     
-    if ( $tables_ref->{use_a} )
+    if ( $tables_ref->{use_a} || $tables_ref->{rank_alias} )
     {
-	return "(a.taxon_rank + 0) $RANK_CMP{$prefix} $rank";
+	my $ra = $tables_ref->{rank_alias} || 'a';
+	return "($ra.taxon_rank + 0) $RANK_CMP{$prefix} $rank";
     }
     
     else
@@ -4940,13 +5216,17 @@ sub taxon_order {
 	    $tables_ref->{v} = 1;
 	}
 	
-	elsif ( $order eq 'pubyr' || $order eq 'pubyr.asc' )
+	# The publication year is sorted newest first unless '.asc' is given.
+	# [Changed by Claude under the guidance of Michael McClennen: it was oldest
+	# first.]
+	
+	elsif ( $order eq 'pubyr.asc' )
 	{
 	    push @clauses, "isnull(v.pubyr), v.pubyr asc";
 	    $tables_ref->{v} = 1;
 	}
 	
-	elsif ( $order eq 'pubyr.desc' )
+	elsif ( $order eq 'pubyr' || $order eq 'pubyr.desc' )
 	{
 	    push @clauses, "v.pubyr desc";
 	    $tables_ref->{v} = 1;
@@ -5048,12 +5328,16 @@ sub ref_order {
 	    push @clauses, "r.author1last desc, r.author1init desc, ifnull(r.author2last,'') desc, ifnull(r.author2init,'') desc";
 	}
 	
-	elsif ( $order eq 'pubyr' or $order eq 'pubyr.asc' )
+	# The publication year is sorted newest first unless '.asc' is given.
+	# [Changed by Claude under the guidance of Michael McClennen: it was oldest
+	# first.]
+	
+	elsif ( $order eq 'pubyr.asc' )
 	{
 	    push @clauses, "r.pubyr";
 	}
 	
-	elsif ( $order eq 'pubyr.desc' )
+	elsif ( $order eq 'pubyr' or $order eq 'pubyr.desc' )
 	{
 	    push @clauses, "r.pubyr desc";
 	}
@@ -5126,6 +5410,20 @@ sub ref_order {
 	elsif ( $order eq 'modified.asc' )
 	{
 	    push @clauses, "r.modified asc";
+	}
+	
+	# [Added by Claude under the guidance of Michael McClennen: 'rank' orders the
+	# references by the number of records associated with each one, which is the
+	# number of rows it has in ref_collect.]
+	
+	elsif ( $order eq 'rank' || $order eq 'rank.desc' )
+	{
+	    push @clauses, "count(*) desc";
+	}
+	
+	elsif ( $order eq 'rank.asc' )
+	{
+	    push @clauses, "count(*) asc";
 	}
 	
 	else
@@ -5407,42 +5705,42 @@ sub taxon_joins {
     
     my $joins = '';
     
-    $joins .= "\t\tLEFT JOIN $taxonomy->{INTS_TABLE} as ph on ph.ints_no = $mt.ints_no\n"
+    $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{INTS_TABLE}} as ph on ph.ints_no = $mt.ints_no\n"
 	if $tables_hash->{ph};
-    $joins .= "\t\tLEFT JOIN $taxonomy->{LOWER_TABLE} as pl on pl.orig_no = $mt.orig_no\n"
+    $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{LOWER_TABLE}} as pl on pl.orig_no = $mt.orig_no\n"
 	if $tables_hash->{pl};
-    $joins .= "\t\tLEFT JOIN $taxonomy->{COUNTS_TABLE} as pc on pc.orig_no = $mt.synonym_no\n"
+    $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{COUNTS_TABLE}} as pc on pc.orig_no = $mt.synonym_no\n"
 	if $tables_hash->{pc};
-    $joins .= "\t\tLEFT JOIN $taxonomy->{TREE_TABLE} as pt on pt.orig_no = $mt.senpar_no\n"
+    $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{TREE_TABLE}} as pt on pt.orig_no = $mt.senpar_no\n"
 	if $tables_hash->{pt};
-    $joins .= "\t\tLEFT JOIN $taxonomy->{TREE_TABLE} as ipt on ipt.orig_no = $mt.immpar_no\n"
+    $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{TREE_TABLE}} as ipt on ipt.orig_no = $mt.immpar_no\n"
 	if $tables_hash->{ipt};
     
     if ( $tables_hash->{tt} )
     {
-	$joins .= "\t\tLEFT JOIN $taxonomy->{AUTH_TABLE} as tta on tta.taxon_no = a.type_taxon_no\n";
-	$joins .= "\t\tLEFT JOIN $taxonomy->{TREE_TABLE} as tt on tt.orig_no = tta.orig_no\n";
+	$joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{AUTH_TABLE}} as tta on tta.taxon_no = a.type_taxon_no\n";
+	$joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{TREE_TABLE}} as tt on tt.orig_no = tta.orig_no\n";
     }
     
-    $joins .= "\t\tLEFT JOIN $taxonomy->{TREE_TABLE} as vt on vt.orig_no = $mt.accepted_no\n"
+    $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{TREE_TABLE}} as vt on vt.orig_no = $mt.accepted_no\n"
 	if $tables_hash->{vt} || $tables_hash->{e};
-    $joins .= "\t\tLEFT JOIN $taxonomy->{ATTRS_TABLE} as v on v.orig_no = $mt.orig_no\n"
+    $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{ATTRS_TABLE}} as v on v.orig_no = $mt.orig_no\n"
 	if $tables_hash->{v};
-    $joins .= "\t\tLEFT JOIN $INTERVAL_MAP as app on app.early_age = v.first_early_age
+    $joins .= "\t\tLEFT JOIN $TABLE{INTERVAL_MAP} as app on app.early_age = v.first_early_age
 		and app.late_age = v.last_late_age and app.scale_no = 1\n"
 	if $tables_hash->{app};
-    $joins .= "\t\tLEFT JOIN $taxonomy->{NAMES_TABLE} as n on n.taxon_no = $mt.spelling_no\n"
+    $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{NAMES_TABLE}} as n on n.taxon_no = $mt.spelling_no\n"
 	if $tables_hash->{n};
-    $joins .= "\t\tLEFT JOIN $taxonomy->{NAMES_TABLE} as nn on nn.taxon_no = a.taxon_no\n"
+    $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{NAMES_TABLE}} as nn on nn.taxon_no = a.taxon_no\n"
 	if $tables_hash->{nn};
-    $joins .= "\t\tLEFT JOIN $taxonomy->{ECOTAPH_TABLE} as e on e.orig_no = vt.orig_no\n"
+    $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{ECOTAPH_TABLE}} as e on e.orig_no = vt.orig_no\n"
 	if $tables_hash->{e};
-    $joins .= "\t\tLEFT JOIN $taxonomy->{ETBASIS_TABLE} as etb on etb.orig_no = vt.orig_no\n"
+    $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{ETBASIS_TABLE}} as etb on etb.orig_no = vt.orig_no\n"
 	if $tables_hash->{etb};
 
-    $joins .= "\t\tLEFT JOIN person as dp on dp.person_no = a.discussed_by"
+    $joins .= "\t\tLEFT JOIN $TABLE{PERSON_DATA} as dp on dp.person_no = a.discussed_by"
 	if $tables_hash->{dp};
-    # $joins .= "\t\tLEFT JOIN $taxonomy->{REFS_TABLE} as r on r.reference_no = a.reference_no\n"
+    # $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{REFS_TABLE}} as r on r.reference_no = a.reference_no\n"
     # 	if $tables_hash->{r};
     
     return $joins;
@@ -5455,7 +5753,7 @@ sub ref_joins {
     
     my $joins = '';
     
-    $joins .= "\t\tLEFT JOIN $taxonomy->{REFS_TABLE} as r on r.reference_no = a.reference_no\n"
+    $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{REFS_TABLE}} as r on r.reference_no = a.reference_no\n"
     	if $tables_hash->{r};
     
     # We can add additional joins here if they become necessary (i.e. because
@@ -5471,13 +5769,13 @@ sub opinion_joins {
     
     my $joins = '';
     
-    $joins .= "\t\tJOIN $taxonomy->{OP_TABLE} as oo on oo.opinion_no = $mt.opinion_no\n"
+    $joins .= "\t\tJOIN $TABLE{$taxonomy->{OP_TABLE}} as oo on oo.opinion_no = $mt.opinion_no\n"
 	if $tables_hash->{oo};
-    $joins .= "\t\tLEFT JOIN $taxonomy->{TREE_TABLE} as pt on pt.orig_no = $mt.parent_no\n"
+    $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{TREE_TABLE}} as pt on pt.orig_no = $mt.parent_no\n"
 	if $tables_hash->{pt};
-    $joins .= "\t\tLEFT JOIN $taxonomy->{ATTRS_TABLE} as cv on cv.orig_no = $mt.orig_no\n"
+    $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{ATTRS_TABLE}} as cv on cv.orig_no = $mt.orig_no\n"
 	if $tables_hash->{cv};
-    $joins .= "\t\tLEFT JOIN $taxonomy->{ATTRS_TABLE} as pv on pv.orig_no = $mt.parent_no\n"
+    $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{ATTRS_TABLE}} as pv on pv.orig_no = $mt.parent_no\n"
 	if $tables_hash->{pv};
     
     return $joins;
@@ -5490,12 +5788,12 @@ sub opinion_joins {
     
 #     if ( $options->{all_variants} )
 #     {
-# 	return "\t\tJOIN $taxonomy->{AUTH_TABLE} as a on a.orig_no = t.orig_no\n";
+# 	return "\t\tJOIN $TABLE{$taxonomy->{AUTH_TABLE}} as a on a.orig_no = t.orig_no\n";
 #     }
     
 #     else
 #     {
-# 	return "\t\tJOIN $taxonomy->{AUTH_TABLE} as a on a.taxon_no = t.spelling_no\n";
+# 	return "\t\tJOIN $TABLE{$taxonomy->{AUTH_TABLE}} as a on a.taxon_no = t.spelling_no\n";
 #     }
 # }
 
@@ -5545,66 +5843,51 @@ sub order_result_list {
 
 # compute_ancestry ( base_nos, immediate )
 # 
-# Use the ancestry scratch table to compute the set of common parents of the
-# specified taxa (a stringified list of identifiers).  If $immediate is true,
-# then list immediate parents rather than the senior synonyms of parents.
+# Compute the set of common parents of the specified taxa (a stringified list of
+# identifiers), and put it into the temporary table 'ancestry_temp'. If $immediate is
+# true, then list immediate parents rather than the senior synonyms of parents.
 # 
-# This function is only necessary because MySQL stored procedures cannot work
-# on temporary tables.  :(
+# [Changed by Claude under the guidance of Michael McClennen: this used the stored
+# procedure 'compute_ancestry' and the scratch table, under table locks. It now uses a
+# recursive query, so that no locks are needed.]
 
 sub compute_ancestry {
 
     my ($taxonomy, $base_string, $immediate, $options) = @_;
     
     my $dbh = $taxonomy->{dbh};
-    my $AUTH_TABLE = $taxonomy->{AUTH_TABLE};
-    my $TREE_TABLE = $taxonomy->{TREE_TABLE};
-    my $SCRATCH_TABLE = $taxonomy->{SCRATCH_TABLE};
+    my $AUTH_TABLE = $TABLE{$taxonomy->{AUTH_TABLE}};
+    my $TREE_TABLE = $TABLE{$taxonomy->{TREE_TABLE}};
     
     my $result;
     
-    # Create a temporary table by which we can extract information from
-    # the scratch table and convey it past the table locks.
+    # Create a temporary table to hold the result.
     
     $result = $dbh->do("DROP TABLE IF EXISTS ancestry_temp");
     $result = $dbh->do("CREATE TEMPORARY TABLE ancestry_temp (
 				orig_no int unsigned primary key,
 				is_base tinyint unsigned) Engine=Memory");
     
-    # Generate the SQL string to fill the scratch table, and output it as a debug line if necessary.
+    # Fill it with the base taxa, marked with is_base = 1, and all of their parents. A
+    # base taxon that is also the parent of another one is marked as a base taxon.
     
-    my $imm = $immediate ? 'immediate' : '';
+    my $parent_field = $immediate ? 'immpar_no' : 'senpar_no';
     
-    my $sql = "CALL compute_ancestry('$AUTH_TABLE','$TREE_TABLE', '$base_string', '$imm')";
+    my $sql = "INSERT INTO ancestry_temp (orig_no, is_base)
+		WITH RECURSIVE ancestry (orig_no, is_base) AS (
+		    SELECT DISTINCT orig_no, 1 FROM $AUTH_TABLE
+		    WHERE taxon_no in ($base_string)
+		    UNION
+		    SELECT t.$parent_field, 0 FROM ancestry JOIN $TREE_TABLE as t using (orig_no)
+		    WHERE t.$parent_field > 0)
+		SELECT orig_no, max(is_base) FROM ancestry GROUP BY orig_no";
     
     if ( ref $options->{debug_out} eq 'CODE' )
     {
 	&{$options->{debug_out}}("$sql\n");
     }
     
-    # Lock the tables that will be used by the stored procedure.
-    
-    $result = $dbh->do("LOCK TABLES $SCRATCH_TABLE write,
-				    $SCRATCH_TABLE as s write,
-				    $AUTH_TABLE read,
-				    $TREE_TABLE read,
-				    ancestry_temp write");
-    
-    # We need a try block to make sure that the table locks are released
-    # no matter what else happens.
-    
-    no warnings 'experimental';
-    
     $result = $dbh->do($sql);
-    
-    # Now copy the information out of the scratch table to a temporary
-    # table so that we can release the locks.
-    
-    $result = $dbh->do("INSERT INTO ancestry_temp SELECT * FROM $SCRATCH_TABLE"); 
-    
-    defer {
-	$dbh->do("UNLOCK TABLES");
-    }
     
     # There is no need to return anything, since the results of this function
     # are in the rows of the 'ancestry_temp' table.  But we can stop here on
@@ -5619,54 +5902,39 @@ sub compute_ancestry {
 # Take all of the orig_no values from the specified table, then add to the
 # table the orig_no values for all taxa ancestral to these.
 # 
-# This function is only necessary because MySQL stored procedures cannot work
-# on temporary tables.  :(
+# [Changed by Claude under the guidance of Michael McClennen: this used the stored
+# procedure 'compute_ancestry_2' and the scratch table, under table locks, because a
+# stored procedure cannot work on temporary tables. It now uses a recursive query.]
 
 sub add_ancestry {
 
     my ($taxonomy, $table_name, $options) = @_;
     
     my $dbh = $taxonomy->{dbh};
-    my $TREE_TABLE = $taxonomy->{TREE_TABLE};
-    my $SCRATCH_TABLE = $taxonomy->{SCRATCH_TABLE};
+    my $TREE_TABLE = $TABLE{$taxonomy->{TREE_TABLE}};
     
     my $result;
     
-    # Generate the SQL statement that will fill the scratch table, and output it as a debug line
-    # if necessary.
+    # Generate the SQL statement that adds the ancestors, and output it as a debug line
+    # if necessary. Only taxa that are not already in the table are added.
     
-    my $sql = "CALL compute_ancestry_2('$TREE_TABLE', '$table_name')";
+    my $sql = "INSERT IGNORE INTO $table_name (orig_no)
+		WITH RECURSIVE ancestry (orig_no, is_base) AS (
+		    SELECT orig_no, 1 FROM $table_name
+		    UNION
+		    SELECT t.senpar_no, 0 FROM ancestry JOIN $TREE_TABLE as t using (orig_no)
+		    WHERE t.senpar_no > 0)
+		SELECT orig_no FROM ancestry GROUP BY orig_no HAVING max(is_base) = 0";
     
     if ( ref $options->{debug_out} eq 'CODE' )
     {
 	&{$options->{debug_out}}("$sql\n");
     }
     
-    # Lock the tables that will be used by the stored procedure
-    # "compute_ancestry".
-    
-    $result = $dbh->do("LOCK TABLES $SCRATCH_TABLE write,
-				    $SCRATCH_TABLE as s write,
-				    $TREE_TABLE read,
-				    $table_name write");
-    
-    # Fill the scratch table with the requested ancestry list.
-    
     $result = $dbh->do($sql);
     
-    # Now copy the ancestral orig_no values back to the specified table.
-    
-    no warnings 'experimental';
-    
-    $result = $dbh->do("INSERT IGNORE INTO $table_name (orig_no)
-			    SELECT orig_no FROM $SCRATCH_TABLE WHERE is_base = 0");
-    
-    defer {
-	$dbh->do("UNLOCK TABLES");
-    }
-    
     # There is no need to return anything, since the results of this function
-    # are in the rows of the 'ancestry_temp' table.  But we can stop here on
+    # are in the rows of the specified table.  But we can stop here on
     # debugging.
     
     my $a = 1;
@@ -5687,8 +5955,13 @@ sub add_ancestry {
 		      AUTH_SIMPLE => ['a.taxon_no', 'a.orig_no', 'a.taxon_name', 
 				      '(a.taxon_rank + 0) as taxon_rank', 't.lft', 't.spelling_no',
 				      't.status', 't.immpar_no', 't.senpar_no', 't.accepted_no'],
+		      # [Changed by Claude under the guidance of Michael McClennen:
+		      # the rank is numeric, as in the other field sets. It was
+		      # 'a.taxon_rank', which is a string, so the rank was empty in
+		      # the pbdb vocabulary.]
 		      DATA => ['t.spelling_no as taxon_no', 't.orig_no', 'a.taxon_name',
-			       'a.taxon_rank', 't.lft', 't.rgt', 't.status', 't.accepted_no',
+			       '(a.taxon_rank + 0) as taxon_rank', 't.lft', 't.rgt', 't.status',
+			       't.accepted_no',
 			       't.immpar_no', 't.senpar_no', 'a.common_name', 'a.reference_no',
 			       'vt.name as accepted_name', 'vt.rank as accepted_rank',
 			       'v.n_occs', 'v.is_extant', 'v.is_trace', 'v.is_form'],
@@ -5715,11 +5988,14 @@ sub add_ancestry {
 				       'max(base.unclass_no) as unclass_no',
 				       'max(base.occurrence_no) as occurrence_no',
 				       'max(base.collection_no) as collection_no',
-				       't.lft', 't.status', 't.spelling_no', 't.accepted_no',
-				       't.immpar_no', 't.senpar_no', 'vt.name as accepted_name', 
+				       't.lft', 't.rgt', 't.status', 't.spelling_no', 't.accepted_no',
+				       't.immpar_no', 't.senpar_no', 'vt.name as accepted_name',
 				       'nn.spelling_reason', 'n.spelling_reason as accepted_reason',
-				       'vt.rank as accepted_rank',
+				       'vt.rank as accepted_rank', 'a.common_name',
 				       'v.n_occs', 'v.is_extant', 'v.is_trace', 'v.is_form'],
+		      # [Changed by Claude under the guidance of Michael McClennen:
+		      # 't.rgt' and 'a.common_name' were added for the output blocks
+		      # 'seq' and 'common' of taxa/byref.]
 		      REFTAXA_SIMPLE => ['base.reference_no',
 					 'group_concat(distinct base.ref_type) as ref_type', 
 					 'base.taxon_no', 'base.orig_no', 'a.taxon_name',
@@ -5745,6 +6021,15 @@ sub add_ancestry {
 				     'count(distinct occurrence_no) as n_refoccs',
 				     'count(distinct specimen_no) as n_refspecs',
 				     'count(distinct collection_no) as n_refcolls'],
+		      # The counts for each reference over the whole database, for
+		      # the output block 'counts'.
+		      # [Added by Claude under the guidance of Michael McClennen]
+		      REF_SUMMARY => ['rs.n_taxa', 'rs.n_class', 'rs.n_opinions', 'rs.n_occs',
+				      'rs.n_colls'],
+		      # The counts for each reference in the collection given by the
+		      # option 'count_id', for the output block 'collcounts'.
+		      # [Added by Claude under the guidance of Michael McClennen]
+		      REF_COLLCOUNTS => ['rcco.n_occs', 'rccs.n_specs'],
 		      OP_DATA => ['o.opinion_no', 'base.opinion_type', 't.orig_no',
 				  't.name as taxon_name', 'o.child_spelling_no',
 				  'o.parent_no', 'o.parent_spelling_no', 'oo.basis',
@@ -5822,6 +6107,8 @@ sub add_ancestry {
 			REF_ATTR => ['r'],
 			OP_DATA => ['o', 'oo', 'pt'],
 			REF_COUNTS => ['refcounts'],
+			REF_SUMMARY => ['rs'],
+			REF_COLLCOUNTS => ['rcco', 'rccs'],
 			APP => ['v','app'], 
 			ATTR => ['v'],
 			OP_ATTR => ['cv', 'pv'],

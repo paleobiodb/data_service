@@ -527,9 +527,15 @@ sub buildReferenceSummaryTable {
 				early_age decimal(9,5),
 				late_age decimal(9,5)) ENGINE=InnoDB");
     
+    # [Changed by Claude under the guidance of Michael McClennen: n_colls is filled in
+    # below, from the collections that cite each reference. It was the number of
+    # collections with occurrences entered from the reference, although it is documented
+    # as the number of collections for which the reference is a primary or secondary
+    # source.]
+    
     $sql = "	INSERT INTO $REF_SUMMARY_WORK (reference_no, n_occs, n_colls,
 			early_age, late_age)
-		SELECT m.reference_no, count(*), count(distinct collection_no),
+		SELECT m.reference_no, count(*), 0,
 			max(ei.early_age), min(li.late_age)
 		FROM $TABLE{OCCURRENCE_MATRIX} as m 
 			join $TABLE{COLLECTION_MATRIX} as c using (collection_no)
@@ -549,6 +555,28 @@ sub buildReferenceSummaryTable {
     
     logMessage(2, "      $count references without occurrences");
     
+    # [Added by Claude under the guidance of Michael McClennen: the counts of taxa,
+    # classification opinions, and opinions are computed by the taxonomy build, which
+    # updates this table. They are copied from the table being replaced, so that they are
+    # not reset to zero until the next taxonomy build when this build is run alone.]
+    
+    my ($db_name, $table_name) = $TABLE{OCC_REF_SUMMARY} =~ / ^ (?: (\w+) [.] )? (\w+) $ /x;
+    my $from = $db_name ? "FROM `$db_name` " : "";
+    
+    my ($old_table) = $dbh->selectrow_array("SHOW TABLES ${from}LIKE '$table_name'");
+    
+    if ( $old_table )
+    {
+	$sql = "	UPDATE $REF_SUMMARY_WORK as rs join $TABLE{OCC_REF_SUMMARY} as old
+			using (reference_no)
+		SET rs.n_taxa = old.n_taxa, rs.n_class = old.n_class,
+		    rs.n_opinions = old.n_opinions";
+	
+	$count = $dbh->do($sql);
+	
+	logMessage(2, "      copied the taxonomic counts of $count references");
+    }
+    
     # Count primary references from collections.
     
     logMessage(2, "    counting primary references...");
@@ -557,6 +585,21 @@ sub buildReferenceSummaryTable {
 		       (SELECT reference_no, count(*) as count from $TABLE{COLLECTION_MATRIX}
 			GROUP BY reference_no) as m using (reference_no)
 		SET rs.n_prim = m.count";
+    
+    $result = $dbh->do($sql);
+    
+    # Count the collections for which each reference is a primary or secondary source.
+    # [Added by Claude under the guidance of Michael McClennen]
+    
+    logMessage(2, "    counting collections by reference...");
+    
+    $sql = "	UPDATE $REF_SUMMARY_WORK as rs join
+		       (SELECT reference_no, count(distinct collection_no) as count
+			FROM (SELECT reference_no, collection_no FROM $TABLE{COLLECTION_MATRIX}
+			      UNION SELECT reference_no, collection_no FROM $TABLE{COLLECTION_REFS})
+			     as u
+			GROUP BY reference_no) as m using (reference_no)
+		SET rs.n_colls = m.count";
     
     $result = $dbh->do($sql);
     

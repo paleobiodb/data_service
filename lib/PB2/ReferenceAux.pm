@@ -147,11 +147,18 @@ sub match_local {
     
     my $dbh = $request->get_connection;
     
+    # [Added by Claude under the guidance of Michael McClennen: the identifiers are output
+    # with their prefixes ('ref:'), as for the other operations. Without the check, they
+    # were bare numbers.]
+    
+    $request->strict_check;
+    $request->extid_check;
+    
     $request->substitute_select( cd => 'r' );
     
     my $fields = $request->select_string;
     
-    my ($sql, $fulltext, @matches);
+    my ($sql, $fulltext, @matches, %found);
     
     # If a doi was given, find all references with that doi. Compare them all to the given
     # attributes; if no other attributes were given, each one gets a score of 90 plus the
@@ -177,16 +184,21 @@ sub match_local {
 	{
 	    foreach my $m ( @$result )
 	    {
+		# [Changed by Claude under the guidance of Michael McClennen: the fields
+		# have the names under which they are selected. The names were those of
+		# the table columns, so that every score was 90.]
+		
 		my $score = 90;
-		$score++ if $m->{reftitle};
-		$score++ if $m->{pubtitle};
-		$score++ if $m->{author1last};
-		$score++ if $m->{pubvol};
-		$score++ if $m->{pubno};
-		$score++ if $m->{publisher};
-		$score++ if $m->{firstpage};
+		$score++ if $m->{r_reftitle};
+		$score++ if $m->{r_pubtitle};
+		$score++ if $m->{r_al1};
+		$score++ if $m->{r_pubvol};
+		$score++ if $m->{r_pubno};
+		$score++ if $m->{r_publisher};
+		$score++ if $m->{r_fp};
 		
 		$m->{r_relevance} = $score;
+		$found{$m->{reference_no}} = 1;
 	    }
 	    
 	    push @matches, sort { $b->{r_relevance} <=> $a->{r_relevance} } @$result;
@@ -202,8 +214,23 @@ sub match_local {
     my $pub_title = $request->clean_param("pub_title");
     
     # If we have a reftitle or a pubtitle, use the refsearch table for full-text matching.
+    # [Changed by Claude under the guidance of Michael McClennen: a publication title
+    # alone is matched, and a DOI alone gives the references with that DOI, as documented.
+    # Each got a 400 response, because a reference title was required.]
     
-    if ( $ref_title && $pub_title )
+    if ( ! $ref_title && ! $pub_title )
+    {
+	unless ( $request->clean_param('ref_doi') )
+	{
+	    die $request->exception(400, "You must specify at least one of 'ref_title', " .
+				    "'pub_title', and 'ref_doi'");
+	}
+	
+	$request->list_result(@matches);
+	return 1;
+    }
+    
+    elsif ( $ref_title && $pub_title )
     {
 	my $refquoted = $dbh->quote($ref_title);
 	my $pubquoted = $dbh->quote($pub_title);
@@ -225,8 +252,11 @@ sub match_local {
     
     else
     {
-	$request->add_error("E_REQUIRED: you must provide a non-empty value for 'ref_title' with this operation");
-	die $request->exception(400, "Bad request");
+	my $quoted = $dbh->quote($pub_title);
+	
+	$fulltext = "match(r.pubtitle) against($quoted) as score";
+	$having = "score > 5";
+	$order = "ORDER BY score desc";
     }
     
     # If a publication year was specified, add a filter.
@@ -305,16 +335,26 @@ sub match_local {
 		left join $TABLE{REFERENCE_AUTHORS} as ra using (reference_no)
 	    WHERE $clause
 	    GROUP BY reference_no
-	    HAVING $having LIMIT 500";
+	    HAVING $having $order LIMIT 500";
     
     $request->debug_line("$sql\n") if $request->debug;
+    
+    # [Changed by Claude under the guidance of Michael McClennen: the query orders the
+    # matches by text relevance before the limit, and the text similarity is relative to
+    # the greatest relevance. The order was not used, so that the limit could leave out
+    # the best matches, and the similarity was relative to an arbitrary first row.]
     
     my $result = $dbh->selectall_arrayref($sql, { Slice => { } });
     
     if ( ref $result eq 'ARRAY' && @$result )
     {
-	my $total_sim;
-	my $max_relevance = $result->[0]{score} || $result->[0]{score1} + 0.5 * $result->[0]{score2};
+	my $max_relevance = 0;
+	
+	foreach my $m ( @$result )
+	{
+	    my $relevance = $m->{score} || $m->{score1} + 0.5 * $m->{score2};
+	    $max_relevance = $relevance if $relevance > $max_relevance;
+	}
 	
 	foreach my $m ( @$result )
 	{
@@ -335,7 +375,16 @@ sub match_local {
 	    
 	    my ($sim1, $con1) = author_similarity($a1last, $a1first, $r1last, $r1first);
 	    
-	    if ( $author_is_primary )
+	    # [Changed by Claude under the guidance of Michael McClennen: if no author was
+	    # given, the author similarity is not counted against the match, as for the
+	    # year. It was 0, so that no reference was returned.]
+	    
+	    if ( ! $a1last )
+	    {
+		$author_sim = 100;
+	    }
+	    
+	    elsif ( $author_is_primary )
 	    {
 		if ( $sim1 >= 50 && $a2last )
 		{
@@ -398,9 +447,14 @@ sub match_local {
 		{
 		    $author_sim = $sim1;
 		}
-		
-		$m->{author_sim} = $author_sim;
 	    }
+	    
+	    # [Changed by Claude under the guidance of Michael McClennen: the similarity
+	    # is stored for both kinds of author parameter. It was stored only for
+	    # 'ref_author', so that with 'ref_primary' every reference was left out
+	    # below.]
+	    
+	    $m->{author_sim} = $author_sim;
 	    
 	    # Pubyr similarity
 	    
@@ -420,8 +474,15 @@ sub match_local {
 	    $m->{r_relevance_a} = "T$text_sim A$author_sim P$pubyr_sim";
 	}
 	
+	# [Changed by Claude under the guidance of Michael McClennen: with 'loose', the
+	# matches below the threshold are also returned, as documented; the parameter was
+	# ignored. The references already found by DOI are not listed again.]
+	
+	my $loose = $request->clean_param('loose');
+	
 	push @matches, sort { $b->{r_relevance} <=> $a->{r_relevance} } 
-	    grep { $_->{r_relevance} >= 200 && $_->{author_sim} > 0 } @$result;
+	    grep { ! $found{$_->{reference_no}} &&
+		       ($loose || $_->{r_relevance} >= 200 && $_->{author_sim} > 0) } @$result;
     }
     
     $request->list_result(@matches);
@@ -495,7 +556,11 @@ sub match_external {
 	$authorname = $request->clean_param('ref_author');
     }
     
-    if ( $authorname =~ /(.+?) \s+ and \s+ (.*)/x )
+    # [Changed by Claude under the guidance of Michael McClennen: the author is added only
+    # if one was given. It was always added, so that a single other attribute passed the
+    # check below for at least two.]
+    
+    if ( $authorname && $authorname =~ /(.+?) \s+ and \s+ (.*)/x )
     {
 	my $auth1 = $1;
 	my $auth2 = $2;
@@ -503,7 +568,7 @@ sub match_external {
 	$attrs->{author} = [ clean_author($auth1), clean_author($auth2) ];
     }
     
-    else
+    elsif ( $authorname )
     {
 	$attrs->{author} = clean_author($authorname);
     }
@@ -518,8 +583,10 @@ sub match_external {
 	$attrs->{pubtitle} = $pubtitle;
     }
     
+    # [Changed by Claude under the guidance of Michael McClennen: the key is 'reftitle'.]
+    
     die $request->exception(400, "You must specify at least two attributes to match")
-	unless keys %$attrs > 1 || $attrs->{doi} || $attrs->{ref_title};
+	unless keys %$attrs > 1 || $attrs->{doi} || $attrs->{reftitle};
     
     if ( $request->clean_param('loose') )
     {
@@ -583,27 +650,25 @@ sub selected {
     
     my $dbh = $request->get_connection;
 
-    my $session_id = Dancer::cookie('session_id');
+    # [Changed by Claude under the guidance of Michael McClennen: the login session is
+    # checked by require_authentication, so that an expired session gets a 401 response
+    # saying so. An expired session was accepted.]
+    
+    my $perms = $request->require_authentication(undef, "You must log in first");
+    
+    die $request->exception(401, "You must log in first") unless $perms->{enterer_no};
+    
+    my $session_id = Dancer::cookie('session_id') // Dancer::request->env->{session_id};
     
     my $quoted_id = $dbh->quote($session_id);
     
-    my ($sql, $selected_refno, $ent_no);
-
-    # Fetch the selected reference number from the SESSION_DATA table. Also
-    # fetch the enterer number, so we will know whether or not we have a valid
-    # session. If the enterer number is empty, no session was found.
+    # Fetch the selected reference number from the SESSION_DATA table.
     
-    if ( $session_id )
-    {
-	$sql = "SELECT reference_no, enterer_no
-		FROM $TABLE{SESSION_DATA} WHERE session_id = $quoted_id";
-	    
-	print STDERR "$sql\n\n" if $request->{debug};
+    my $sql = "SELECT reference_no FROM $TABLE{SESSION_DATA} WHERE session_id = $quoted_id";
     
-	($selected_refno, $ent_no) = $dbh->selectrow_array($sql);
-    }
+    print STDERR "$sql\n\n" if $request->{debug};
     
-    die $request->exception(401, "You must log in first") unless $ent_no;
+    my ($selected_refno) = $dbh->selectrow_array($sql);
     
     # If there is no selected reference, return an empty result.
 
@@ -697,28 +762,20 @@ sub classic_select {
 	}
     }
     
-    my $session_id = Dancer::cookie('session_id');
+    # [Changed by Claude under the guidance of Michael McClennen: the login session is
+    # checked by require_authentication, so that an expired session gets a 401 response
+    # saying so. The age of the session was fetched but not checked.]
+    
+    my $perms = $request->require_authentication(undef, "You must log in first");
+    
+    die $request->exception(401, "Unauthorized")
+	unless ($perms->{role} // '') =~ /^auth|^ent|^stu/;
+    
+    my $session_id = Dancer::cookie('session_id') // Dancer::request->env->{session_id};
     
     my $quoted_id = $dbh->quote($session_id);
     
-    my ($sql, $s);
-    
-    if ( $session_id )
-    {
-	$sql = "SELECT authorizer_no, enterer_no, user_id, superuser as is_superuser, role,
-		       timestampdiff(day,record_date,now()) as days_old, expire_days
-		FROM $TABLE{SESSION_DATA} WHERE session_id = $quoted_id";
-	    
-	print STDERR "$sql\n\n" if $request->{debug};
-    
-	$s = $dbh->selectrow_hashref($sql);
-    }
-    
-    die $request->exception(401, "You must log in first") unless $s;
-    
-    die $request->exception(401, "Unauthorized") unless $s->{role} =~ /^auth|^ent|^stu/;
-    
-    $sql = "UPDATE $TABLE{SESSION_DATA} SET reference_no = '$reference_no'
+    my $sql = "UPDATE $TABLE{SESSION_DATA} SET reference_no = '$reference_no'
 		WHERE session_id = $quoted_id";
     
     my $result = $dbh->do($sql);

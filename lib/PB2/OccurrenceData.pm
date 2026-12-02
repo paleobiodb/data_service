@@ -16,9 +16,12 @@ package PB2::OccurrenceData;
 
 use HTTP::Validate qw(:validators);
 
-use TableDefs qw(%TABLE $COLL_MATRIX $COLL_BINS $COLL_LITH $PVL_MATRIX $PVL_GLOBAL $PVL_COLLS
-		 $BIN_LOC $COUNTRY_MAP $PALEOCOORDS $GEOPLATES $COLL_STRATA
-		 $INTERVAL_DATA $SCALE_MAP $INTERVAL_MAP $INTERVAL_BUFFER $DIV_GLOBAL $DIV_MATRIX);
+# [Changed by Claude under the guidance of Michael McClennen: the queries name every table
+# through %TABLE, rather than directly or through constants such as $COLL_MATRIX, which
+# in test mode named the real tables instead of the test tables. The constants are no
+# longer imported.]
+
+use TableDefs qw(%TABLE);
 use IntervalBase qw(INTL_SCALE BIN_SCALE int_defined);
 use OccurrenceBase qw(parseIdentifiedName);
 use ExternalIdent qw(generate_identifier %IDP VALID_IDENTIFIER);
@@ -420,9 +423,14 @@ sub initialize {
     $ds->define_block('1.2:occs:attr' =>
 	{ select => ['v.attribution as accepted_attr'], tables => 'v' });
     
+    # [Changed by Claude under the guidance of Michael McClennen: the subspecies name and
+    # its resolution are included. An identification such as 'Canis lupus familiaris'
+    # was shown as 'Canis' and 'lupus' only.]
+    
     $ds->define_block('1.2:occs:ident' =>
 	{ select => ['o.genus_name', 'o.genus_reso',
-		     'o.subgenus_name', 'o.subgenus_reso', 'o.species_name', 'o.species_reso'],
+		     'o.subgenus_name', 'o.subgenus_reso', 'o.species_name', 'o.species_reso',
+		     'o.subspecies_name', 'o.subspecies_reso'],
 	  tables => 'o' },
 	{ output => 'genus_name', com_name => 'idg', pbdb_name => 'primary_name' },
 	    "The taxonomic name (less species) by which this occurrence was identified.",
@@ -436,7 +444,11 @@ sub initialize {
 	{ output => 'species_name', com_name => 'ids' },
 	    "The species name (if any) by which this occurrence was identified",
 	{ output => 'species_reso', com_name => 'rss' },
-	    "The resolution of the species name, i.e. C<cf.> or C<n. sp.>");
+	    "The resolution of the species name, i.e. C<cf.> or C<n. sp.>",
+	{ output => 'subspecies_name', com_name => 'idss' },
+	    "The subspecies name (if any) by which this occurrence was identified",
+	{ output => 'subspecies_reso', com_name => 'rsss' },
+	    "The resolution of the subspecies name, i.e. C<cf.> or C<n. ssp.>");
     
     $ds->define_block('1.2:occs:class' =>
 	{ select => ['ph.family', 'ph.family_no', 'ph.order', 'ph.order_no',
@@ -478,16 +490,19 @@ sub initialize {
     $ds->define_block('1.2:occs:genus' =>
 	{ select => ['pl.genus', 'pl.genus_no', 'pl.subgenus', 'pl.subgenus_no'],
 	  tables => ['t', 'pl'] },
-	{ output => 'genus', com_name => 'gnl', not_block => 'class,classext' },
+	# [Changed by Claude under the guidance of Michael McClennen: 'not_block' names
+	# the block 'class', which is also set when another block includes it. With the
+	# keys 'class,classext', 'genus' was output twice with 'show=full,genus'.]
+	{ output => 'genus', com_name => 'gnl', not_block => '1.2:occs:class' },
 	    "The name of the genus in which this occurrence is classified.",
 	    "If the block F<subgenus> is specified, this will include the subgenus",
 	    "name if any.",
-	# { output => 'genus_no', com_name => 'gnn', not_block => 'class,classext' },
+	# { output => 'genus_no', com_name => 'gnn', not_block => '1.2:occs:class' },
 	#     "The identifier of the genus in which this occurrence is classified",
-	# { output => 'subgenus_no', com_name => 'sgn', not_block => 'class,classext' },
+	# { output => 'subgenus_no', com_name => 'sgn', not_block => '1.2:occs:class' },
 	#     "The identifier of the genus in which this occurrence is classified,",
 	#     "if any.",
-	{ set => '*', code => \&process_occ_subgenus, not_block => 'class,classext' });
+	{ set => '*', code => \&process_occ_subgenus, not_block => '1.2:occs:class' });
     
     $ds->define_block('1.2:occs:plant' =>
 	{ select => ['o.plant_organ', 'o.plant_organ2'] },
@@ -641,15 +656,17 @@ sub initialize {
 	@PB2::TaxonData::BASIC_2,
 	@PB2::TaxonData::BASIC_3);
     
+    # [Changed by Claude under the guidance of Michael McClennen: the occurrences of taxa
+    # that are not placed in the hierarchy are no longer skipped.]
+    
     $ds->define_block('1.2:occs:taxa_summary' =>
 	{ output => 'total_count', pbdb_name => 'n_occs', com_name => 'noc', data_type => 'pos' },
 	    "The number of occurrences that were scanned in the process of",
 	    "computing this taxonomic tree.",
 	{ output => 'missing_taxon', com_name => 'mtx', data_type => 'pos' },
-	    "The number of occurrences skipped because the taxonomic hierarchy",
-	    "in this database is incomplete.  For example, some genera have not",
-	    "been placed in their proper family, so occurrences in these genera",
-	    "will be skipped if you are counting families.");
+	    "The number of occurrences whose taxa are not placed in the taxonomic",
+	    "hierarchy of this database.  These taxa are listed after the rest of the",
+	    "tree, each with its subtaxa.");
     
     $ds->define_block('1.2:occs:prevalence' =>
 	{ output => 'orig_no', com_name => 'oid', pbdb_name => 'taxon_no' },
@@ -801,6 +818,8 @@ sub initialize {
 	    "unless you add C<.asc>",
 	{ value => 'agespan.asc', undocumented => 1 },
 	{ value => 'agespan.desc', undocumented => 1 },
+	# [Changed by Claude under the guidance of Michael McClennen: the default is now
+	# smallest first, as this said; it was largest first.]
 	{ value => 'agespan' },
 	    "Results are ordered based on the difference between the early and late age bounds,",
 	    "starting with occurrences with the smallest spread (most precise temporal resolution)",
@@ -1001,10 +1020,12 @@ sub initialize {
 	{ optional => 'order', valid => '1.2:occs:order', split => ',' },
 	    "Specifies the order in which the results are returned.  You can specify multiple values",
 	    "separated by commas, and each value may be appended with C<.asc> or C<.desc>.  If this",
-	    "parameter is not given, the returned occurrences are ordered by reference.  If",
-	    "B<C<all_records>> is specified, the references will be sorted in the order they were",
-	    "entered in the database.  Otherwise, they will be sorted by default by the name of the",
-	    "first and second author.  Accepted values include:",
+	    "parameter is not given, the returned occurrences are grouped by reference, in the",
+	    "order of the reference identifiers, and the occurrences from each reference are",
+	    "ordered by identifier.  Accepted values include:",
+	    # [Changed by Claude under the guidance of Michael McClennen: the text
+	    # describes the order that is used. It said that the references were ordered
+	    # by author unless 'all_records' was given.]
 	{ allow => '1.2:special_params' },
 	"^You can also use any of the L<special parameters|node:special> with this request");
 
@@ -1231,6 +1252,8 @@ sub initialize {
 	#     "the results more finely, displaying lower-level taxa.",
 	">>The parameters accepted by this operation are the same as those accepted by",
 	"L<node:occs/list>.  Except as noted, you can use them in any combination.",
+	# [Added by Claude under the guidance of Michael McClennen]
+	"The parameter B<C<published>> is not accepted.",
 	{ allow => '1.2:occs:prev_selector' },
     	{ allow => '1.2:main_selector' },
 	{ allow => '1.2:interval_selector' },
@@ -1294,11 +1317,13 @@ sub initialize {
     	{ allow => '1.2:occs:all_records' },
 	">>The following B<very important parameter> allows you to select references that",
 	"have particular relationships to the taxa they mention, and skip others:",
+	# [Changed by Claude under the guidance of Michael McClennen: the default
+	# was given as 'taxonomy'.]
 	{ optional => 'ref_type', valid => '1.2:taxa:refselect', alias => 'select', list => ',',
 	  bad_value => '_' },
 	    "You can use this parameter to specify which kinds of references to retrieve.",
-	    "The default is C<B<taxonomy>>, which selects only those references which provide the",
-	    "authority and classification opinions for the selected taxa.",
+	    "The default is C<B<occs>>, which selects only those references from which",
+	    "occurrences were entered.",
 	    "The value of this attribute can be one or more of the following, separated by commas:",
         ">>The following parameters can be used to query for occurrences by a variety of criteria.",
 	"Except as noted below, you may use these in any combination.  If you do not specify B<C<all_records>>,",
@@ -1548,7 +1573,7 @@ sub get_occ {
     
     $request->{main_sql} = "
 	SELECT $fields, if($access_filter, 1, 0) as access_ok
-	FROM $TABLE{OCCURRENCE_MATRIX} as o STRAIGHT_JOIN $COLL_MATRIX as c on o.collection_no = c.collection_no
+	FROM $TABLE{OCCURRENCE_MATRIX} as o STRAIGHT_JOIN $TABLE{COLLECTION_MATRIX} as c on o.collection_no = c.collection_no
 		$join_list
         WHERE $specifier
 	GROUP BY o.occurrence_no";
@@ -1872,6 +1897,17 @@ sub list_occs_display {
     
     my ($access_filter) = $request->generateAccessFilter('cc', $tables);
     
+    # [Added by Claude under the guidance of Michael McClennen: for public requests the
+    # access filter is on coll_matrix, which this query does not join, so every request
+    # got a 500 "Unknown column 'c.access_level'". The same rule that sets
+    # c.access_level is applied to the collection record instead, so that collections
+    # entered since the last rebuild of coll_matrix are shown too.]
+    
+    if ( $access_filter eq 'c.access_level = 0' )
+    {
+	$access_filter = "(cc.access_level = 'the public' or cc.release_date < now())";
+    }
+    
     push @filters, $access_filter;
         
     my $filter_string = join(' and ', @filters);
@@ -2109,7 +2145,7 @@ sub diversity {
     
     $request->{main_sql} = "
 	SELECT $fields
-	FROM $TABLE{OCCURRENCE_MATRIX} as o STRAIGHT_JOIN $COLL_MATRIX as c using (collection_no)
+	FROM $TABLE{OCCURRENCE_MATRIX} as o STRAIGHT_JOIN $TABLE{COLLECTION_MATRIX} as c using (collection_no)
 		$join_list
         WHERE $filter_string
 	GROUP BY $group_expr";
@@ -2151,8 +2187,8 @@ sub quickdiv {
     my $tables = {};
     
     my $taxonomy = ($request->{my_taxonomy} ||= Taxonomy->new($dbh, 'taxon_trees'));
-    my $TREE_TABLE = $taxonomy->{TREE_TABLE};
-    my $INTS_TABLE = $taxonomy->{INTS_TABLE};
+    my $TREE_TABLE = $TABLE{$taxonomy->{TREE_TABLE}};
+    my $INTS_TABLE = $TABLE{$taxonomy->{INTS_TABLE}};
     
     my ($sql, $result);
     
@@ -2168,7 +2204,14 @@ sub quickdiv {
     # If we need to use any tables other than the summary bins, use the full
     # diversity output instead.
     
-    if ( $tables->{c} || $tables->{cc} || $tables->{o} || $tables->{non_summary} )
+    # [Changed by Claude under the guidance of Michael McClennen: a time rule other than
+    # 'major' is also handled by occs/diversity. The diversity tables are built with the
+    # rule 'major', so any other rule was ignored.]
+    
+    my $timerule = $request->clean_param('timerule');
+    
+    if ( $tables->{c} || $tables->{cc} || $tables->{o} || $tables->{non_summary} ||
+	 ($timerule && $timerule ne 'major') )
     {
 	return $request->diversity();
     }
@@ -2230,7 +2273,7 @@ sub quickdiv {
     # if ( @interval_nos )
     # {
     # 	my $no = $interval_no + 0;
-    # 	my $sql = "SELECT early_age, late_age FROM interval_data WHERE interval_no = $no";
+    # 	my $sql = "SELECT early_age, late_age FROM $TABLE{INTERVAL_DATA} WHERE interval_no = $no";
 	
     # 	my ($max_ma, $min_ma) = $dbh->selectrow_array($sql);
 	
@@ -2242,13 +2285,13 @@ sub quickdiv {
     # 	}
 	
     # 	$age_clause = "and i.early_age <= $max_ma and i.late_age >= $min_ma";
-    # 	$age_join = "join interval_data as i using (interval_no)";
+    # 	$age_join = "join $TABLE{INTERVAL_DATA} as i using (interval_no)";
     # }
     
     # elsif ( $interval_name )
     # {
     # 	my $name = $dbh->quote($interval_name);
-    # 	my $sql = "SELECT early_age, late_age FROM interval_data WHERE interval_name like $name";
+    # 	my $sql = "SELECT early_age, late_age FROM $TABLE{INTERVAL_DATA} WHERE interval_name like $name";
 	
     # 	my ($max_ma, $min_ma) = $dbh->selectrow_array($sql);
 	
@@ -2260,7 +2303,7 @@ sub quickdiv {
     # 	}
 	
     # 	$age_clause = "and i.early_age <= $max_ma and i.late_age >= $min_ma";
-    # 	$age_join = "join interval_data as i using (interval_no)";
+    # 	$age_join = "join $TABLE{INTERVAL_DATA} as i using (interval_no)";
     # }
     
     # elsif ( $min_ma || $max_ma )
@@ -2270,7 +2313,7 @@ sub quickdiv {
 	
     # 	$age_clause .= "and i.early_age <= $max_ma " if $max_ma > 0;
     # 	$age_clause .= "and i.late_age >= $min_ma" if $min_ma > 0;
-    # 	$age_join = "join interval_data as i using (interval_no)";
+    # 	$age_join = "join $TABLE{INTERVAL_DATA} as i using (interval_no)";
     # }
     
     # If the 'strict' parameter was given, make sure we haven't generated any
@@ -2288,22 +2331,27 @@ sub quickdiv {
     
     my $filter_expr = join(' and ', @filters);
     
-    my $main_table = $tables->{use_global} ? $DIV_GLOBAL : $DIV_MATRIX;
+    my $main_table = $tables->{use_global} ? $TABLE{DIVERSITY_GLOBAL} : $TABLE{DIVERSITY_MATRIX};
     my $other_joins = $request->generateQuickDivJoins('d', $tables, $taxonomy);
     
     unless ( $tables->{use_global} )
     {
-	$other_joins = "JOIN $COLL_BINS as s using (bin_id, interval_no)\n$other_joins";
+	$other_joins = "JOIN $TABLE{SUMMARY_BINS} as s using (bin_id, interval_no)\n$other_joins";
     }
     
     if ( $count_what eq 'genera' || $count_what eq 'genera_plus' || $count_what eq 'genus' ||
 	 $count_what eq 'genus_plus' )
     {
-	$sql = "SELECT d.interval_no, count(distinct d.genus_no) as sampled_in_bin,
+	# [Changed by Claude under the guidance of Michael McClennen: 'n_occs' counts all
+	# of the occurrences, as documented and as for occs/diversity, while only the taxa
+	# of the counted rank are counted. The occurrences not identified to that rank
+	# were left out of 'n_occs'. The same applies to families and orders below.]
+	
+	$sql = "SELECT d.interval_no, count(distinct nullif(d.genus_no, 0)) as sampled_in_bin,
 		    sum(d.n_occs) as n_occs, i.interval_name, i.early_age, i.late_age
-		FROM $main_table as d JOIN $SCALE_MAP as sm using (interval_no)
+		FROM $main_table as d JOIN $TABLE{SCALE_MAP} as sm using (interval_no)
 			$other_joins
-		WHERE $filter_expr and d.genus_no <> 0
+		WHERE $filter_expr
 		GROUP BY interval_no ORDER BY sm.sequence";
 	
 	$request->add_warning("The option 'genera_plus' is not supported with '/occs/quickdiv'.  If you want to promote subgenera to genera, use the operation '/occs/diversity' instead.") if $count_what eq 'genera_plus';
@@ -2311,23 +2359,23 @@ sub quickdiv {
     
     elsif ( $count_what eq 'families' || $count_what eq 'family' )
     {
-	$sql = "SELECT d.interval_no, count(distinct ph.family_no) as sampled_in_bin, 
+	$sql = "SELECT d.interval_no, count(distinct nullif(ph.family_no, 0)) as sampled_in_bin, 
 		    sum(d.n_occs) as n_occs, i.interval_name, i.early_age, i.late_age
-		FROM $main_table as d JOIN $SCALE_MAP as sm using (interval_no)
+		FROM $main_table as d JOIN $TABLE{SCALE_MAP} as sm using (interval_no)
 			JOIN $INTS_TABLE as ph using (ints_no)
 			$other_joins
-		WHERE $filter_expr and ph.family_no <> 0
+		WHERE $filter_expr
 		GROUP BY interval_no ORDER BY sm.sequence";
     }
     
     elsif ( $count_what eq 'orders' || $count_what eq 'order' )
     {
-	$sql = "SELECT d.interval_no, count(distinct ph.order_no) as sampled_in_bin, 
+	$sql = "SELECT d.interval_no, count(distinct nullif(ph.order_no, 0)) as sampled_in_bin, 
 		    sum(d.n_occs) as n_occs, i.interval_name, i.early_age, i.late_age
-		FROM $main_table as d JOIN $SCALE_MAP as sm using (interval_no)
+		FROM $main_table as d JOIN $TABLE{SCALE_MAP} as sm using (interval_no)
 			JOIN $INTS_TABLE as ph using (ints_no)
 			$other_joins
-		WHERE $filter_expr and ph.order_no <> 0
+		WHERE $filter_expr
 		GROUP BY interval_no ORDER BY sm.sequence";
     }
     
@@ -2359,6 +2407,11 @@ sub quickdiv {
 	$end = $i if $result->[$i]{n_occs};
 	$result->[$i]{n_occs} //= 0;
 	$result->[$i]{sampled_in_bin} //= 0;
+	
+	# [Added by Claude under the guidance of Michael McClennen: the ages are made
+	# numbers, so that they are output without trailing zeros, as for occs/diversity.]
+	
+	$result->[$i]{$_} += 0 foreach grep { defined $result->[$i]{$_} } qw(early_age late_age);
     }
     
     if ( defined $start )
@@ -2416,7 +2469,10 @@ sub list_occs_taxa {
     
     # Determine the necessary set of query fields.
     
-    my @fields = ('o.occurrence_no', 't.orig_no', 
+    # [Changed by Claude under the guidance of Michael McClennen: the accepted taxon's
+    # number is included, for the taxa that are not placed in the hierarchy.]
+    
+    my @fields = ('o.occurrence_no', 't.orig_no', 'tv.orig_no as accepted_no',
 		  'tv.rank', 'tv.name as ident_name', 
 		  'tv.ints_no', 'ph.phylum', 'ph.phylum_no', 
 		  'ph.class', 'ph.class_no', 'ph.order', 'ph.order_no');
@@ -2572,6 +2628,14 @@ sub list_occs_taxa {
     $request->strict_check;
     $request->extid_check;
     
+    # The parameter 'depth' selects taxa by their depth below the base taxa, so it needs
+    # them. [Added by Claude under the guidance of Michael McClennen]
+    
+    die $request->exception(400, "If you specify 'depth', you must also specify " .
+			    "'base_name' or 'base_id'")
+	if $request->clean_param('depth') &&
+	    ! ( ref $request->{my_base_taxa} eq 'ARRAY' && @{$request->{my_base_taxa}} );
+    
     # Determine which extra tables, if any, must be joined to the query.  Then
     # construct the query.
     
@@ -2582,7 +2646,7 @@ sub list_occs_taxa {
     
     $request->{main_sql} = "
 	SELECT $fields
-	FROM $TABLE{OCCURRENCE_MATRIX} as o STRAIGHT_JOIN $COLL_MATRIX as c on o.collection_no = c.collection_no
+	FROM $TABLE{OCCURRENCE_MATRIX} as o STRAIGHT_JOIN $TABLE{COLLECTION_MATRIX} as c on o.collection_no = c.collection_no
 		$join_list
         WHERE $filter_string
 	GROUP BY $group_expr";
@@ -2628,6 +2692,14 @@ sub list_occs_taxa {
 sub prevalence {
 
     my ($request) = @_;
+    
+    # The parameter 'published' is not accepted by this operation. It is in the ruleset
+    # '1.2:main_selector', which other operations share.
+    # [Added by Claude under the guidance of Michael McClennen]
+    
+    die $request->exception(400, "The parameter 'published' is not accepted by this " .
+			    "operation")
+	if $request->param_given('published');
     
     # Get a database handle by which we can make queries.
     
@@ -2701,7 +2773,7 @@ sub prevalence {
     
 	$request->{main_sql} = "
 	SELECT $fields
-	FROM $TABLE{OCCURRENCE_MATRIX} as o STRAIGHT_JOIN $COLL_MATRIX as c on o.collection_no = c.collection_no
+	FROM $TABLE{OCCURRENCE_MATRIX} as o STRAIGHT_JOIN $TABLE{COLLECTION_MATRIX} as c on o.collection_no = c.collection_no
 		$join_list
         WHERE $filter_string
 	GROUP BY ph.phylum_no, ph.class_no, ph.order_no
@@ -2728,7 +2800,12 @@ sub prevalence {
 	@filters = $request->generateMainFilters('prevalence', 'c', $tables);
 	push @filters, $request->generate_common_filters( { colls => 'cc' }, $tables );
 	
-	my $fields = "p.phylum_no, p.class_no, p.order_no, count(*) as n_occs";
+	# [Changed by Claude under the guidance of Michael McClennen: each row of the
+	# collection prevalence table holds the number of occurrences of one group in one
+	# collection, so they are added up. They were counted, which gave the number of
+	# collections instead.]
+	
+	my $fields = "p.phylum_no, p.class_no, p.order_no, sum(p.n_occs) as n_occs";
 	
 	# $tables->{t} = 1;
 	# $tables->{ph} = 1;
@@ -2749,12 +2826,12 @@ sub prevalence {
 	
 	my $join_list = $request->PB2::CollectionData::generateJoinList('c', $tables);
 	
-	$join_list = "JOIN collections as cc using (collection_no)\n$join_list"
+	$join_list = "JOIN $TABLE{COLLECTION_DATA} as cc using (collection_no)\n$join_list"
 	    if $tables->{cc};
 	
 	$request->{main_sql} = "
 	SELECT $fields
-	FROM $PVL_COLLS as p JOIN $COLL_MATRIX as c using (collection_no)
+	FROM $TABLE{PREVALENCE_COLLS} as p JOIN $TABLE{COLLECTION_MATRIX} as c using (collection_no)
 		$join_list
         WHERE $filter_string
 	GROUP BY coalesce(p.order_no, p.class_no, p.phylum_no)
@@ -2787,7 +2864,7 @@ sub prevalence {
 	#     my $quoted = $dbh->quote($interval_name);
 	    
 	#     my $sql = "
-	# 	SELECT interval_no FROM $INTERVAL_DATA
+	# 	SELECT interval_no FROM $TABLE{INTERVAL_DATA}
 	# 	WHERE interval_name like $quoted";
 	    
 	#     ($interval_string) = $dbh->selectrow_array($sql);
@@ -2831,7 +2908,7 @@ sub prevalence {
 	{
 	    $request->{main_sql} = "
 		SELECT $fields
-		FROM $PVL_MATRIX as p JOIN $COLL_BINS as s using (bin_id, interval_no)
+		FROM $TABLE{PREVALENCE_MATRIX} as p JOIN $TABLE{SUMMARY_BINS} as s using (bin_id, interval_no)
 			$join_list
 		WHERE $filter_string
 		GROUP BY coalesce(order_no, class_no, phylum_no)
@@ -2844,7 +2921,7 @@ sub prevalence {
 	    
 	    $request->{main_sql} = "
 		SELECT $fields
-		FROM $PVL_GLOBAL as p
+		FROM $TABLE{PREVALENCE_GLOBAL} as p
 			$join_list
 		WHERE $filter_string
 		GROUP BY coalesce(order_no, class_no, phylum_no)
@@ -2897,7 +2974,7 @@ sub prevalence {
 	
     # 	$request->{main_sql} = "
     # 		SELECT $fields
-    # 		FROM $PVL_MATRIX as p JOIN $COLL_BINS as s using (bin_id, interval_no)
+    # 		FROM $TABLE{PREVALENCE_MATRIX} as p JOIN $TABLE{SUMMARY_BINS} as s using (bin_id, interval_no)
     # 		WHERE $filter_string
     # 		GROUP BY orig_no
     # 		ORDER BY n_occs desc LIMIT $raw_limit";
@@ -2967,8 +3044,18 @@ sub list_occs_associated {
     
     my $inner_tables = { o => 1 };
     
-    my @filters = $request->generateMainFilters('list', 'c', $inner_tables);
-    push @filters, $request->generate_ref_filters($inner_tables);
+    # For occs/opinions, 'published' selects the opinions as for taxa/opinions: by the
+    # opinion's reference and the reference in which its taxon was named, and not by the
+    # references of the occurrences. It is applied by Taxonomy.pm. For the other
+    # operations it selects the occurrences based on published or unpublished sources.
+    # [Added by Claude under the guidance of Michael McClennen]
+    
+    my $taxa_published = $record_type eq 'opinions';
+    
+    my @filters = $request->generateMainFilters('list', 'c', $inner_tables,
+						{ no_published => $taxa_published });
+    push @filters, $request->generate_ref_filters($inner_tables,
+						  { no_published => $taxa_published });
     push @filters, $request->generate_refno_filter('o');
     push @filters, $request->generate_common_filters( { occs => 'o', colls => 'cc', refs => 'r',
 						        taxa => 'a' }, $inner_tables );
@@ -2981,6 +3068,26 @@ sub list_occs_associated {
     my ($access_filter, $access_fields) = $request->generateAccessFilter('cc', $inner_tables);
     
     push @filters, $access_filter;
+    
+    # The parameter 'depth' needs base taxa, which are selected with their subtrees. If
+    # the query is done here rather than by Taxonomy.pm, it selects the occurrences whose
+    # taxa are at most that many levels below a base taxon, as Taxonomy.pm does.
+    # [Added by Claude under the guidance of Michael McClennen]
+    
+    my $has_base = ref $request->{my_base_taxa} eq 'ARRAY' && @{$request->{my_base_taxa}};
+    my $depth = $request->clean_param('depth');
+    
+    die $request->exception(400, "If you specify 'depth', you must also specify " .
+			    "'base_name' or 'base_id'")
+	if $depth && ! $has_base;
+    
+    if ( $depth && ! $use_taxonomy )
+    {
+	my $taxonomy = Taxonomy->new($dbh, 'taxon_trees');
+	
+	push @filters, $taxonomy->depth_filter($request->{my_base_taxa}, { depth => $depth });
+	$inner_tables->{t} = 1;
+    }
     
     my $filter_string = join(' and ', @filters);
     
@@ -2995,11 +3102,18 @@ sub list_occs_associated {
 	$request->strict_check;
 	$request->extid_check;
 	
+	# The table can hold more than one identification of each occurrence, for the
+	# parameter 'idtype'. [Changed by Claude under the guidance of Michael McClennen:
+	# the key was occurrence_no alone, so with 'idtype=all' or 'reid' only one
+	# arbitrary identification of each occurrence was kept, and the taxa of the
+	# others were lost.]
+	
 	$dbh->do("DROP TABLE IF EXISTS occ_list");
 	$dbh->do("CREATE TEMPORARY TABLE occ_list (
-			occurrence_no int unsigned not null primary key,
+			occurrence_no int unsigned not null,
 			taxon_no int unsigned not null,
-			orig_no int unsigned not null ) engine=memory");
+			orig_no int unsigned not null,
+			primary key using btree (occurrence_no, taxon_no) ) engine=memory");
 	
 	$PBData::DROP_TABLE = 'occ_list';
 	
@@ -3007,7 +3121,7 @@ sub list_occs_associated {
 	
 	$sql = "INSERT IGNORE INTO occ_list
 		SELECT o.occurrence_no, o.taxon_no, o.orig_no FROM $TABLE{OCCURRENCE_MATRIX} as o
-			STRAIGHT_JOIN $COLL_MATRIX as c using (collection_no)
+			STRAIGHT_JOIN $TABLE{COLLECTION_MATRIX} as c using (collection_no)
 			$inner_join_list
 		WHERE $filter_string";
 	
@@ -3021,7 +3135,14 @@ sub list_occs_associated {
 	# This routine will only take into account parameters relevant to
 	# selecting taxa.
 	
-	my $options = PB2::TaxonData::generate_query_options($request, $record_type);
+	# The base taxa, if any, are selected with their subtrees. So 'depth' is accepted
+	# when they are given, as for 'rel=all_children'.
+	# [Changed by Claude under the guidance of Michael McClennen: no relationship was
+	# passed, so 'depth' was always rejected.]
+	
+	my $rel = $has_base ? 'all_children' : undef;
+	
+	my $options = PB2::TaxonData::generate_query_options($request, $record_type, $rel);
 	
 	# We need to remove the options 'min_ma' and 'max_ma' if they were
 	# specified, because these overlap with the parameters of the same name
@@ -3029,6 +3150,11 @@ sub list_occs_associated {
 	
 	delete $options->{min_ma};
 	delete $options->{max_ma};
+	
+	# The option 'published' is used only for occs/opinions; see above.
+	# [Added by Claude under the guidance of Michael McClennen]
+	
+	delete $options->{published} unless $taxa_published;
 	
 	# For the 'occs/taxabyref' operation, override the default reference
 	# type. If none was explicitly specified, use 'occs'.
@@ -3041,7 +3167,8 @@ sub list_occs_associated {
 	# If we have reference filters, include them in the options.
 	
 	my $ref_tables = { };
-	my @ref_filters = $request->generate_ref_filters($ref_tables);
+	my @ref_filters = $request->generate_ref_filters($ref_tables,
+							 { no_published => $taxa_published });
 	push @ref_filters, $request->generate_common_filters( { refs => 'r', 
 								occs => 'ignore', 
 								taxa => 'ignore' } );
@@ -3139,7 +3266,7 @@ sub list_occs_associated {
 	    $sql = "INSERT IGNORE INTO ref_collect
 		SELECT o.reference_no, 'O' as ref_type, o.taxon_no, o.occurrence_no, 
 			null as specimen_no, null as collection_no
-		FROM $TABLE{OCCURRENCE_MATRIX} as o STRAIGHT_JOIN $COLL_MATRIX as c using (collection_no)
+		FROM $TABLE{OCCURRENCE_MATRIX} as o STRAIGHT_JOIN $TABLE{COLLECTION_MATRIX} as c using (collection_no)
 			$inner_join_list
 		WHERE $filter_string";
 	    
@@ -3153,7 +3280,7 @@ sub list_occs_associated {
 	    $sql = "INSERT IGNORE INTO ref_collect
 		SELECT c.reference_no, 'P' as ref_type, null as taxon_no, 
 			null as occurrence_no, null as specimen_no, c.collection_no
-		FROM $TABLE{OCCURRENCE_MATRIX} as o STRAIGHT_JOIN $COLL_MATRIX as c using (collection_no)
+		FROM $TABLE{OCCURRENCE_MATRIX} as o STRAIGHT_JOIN $TABLE{COLLECTION_MATRIX} as c using (collection_no)
 			$inner_join_list
 		WHERE $filter_string";
 	    
@@ -3168,7 +3295,7 @@ sub list_occs_associated {
 		SELECT ss.reference_no, 'S' as ref_type, ss.taxon_no, null as occurrence_no,
 			ss.specimen_no, null as collection_no
 		FROM $TABLE{SPECIMEN_MATRIX} as ss STRAIGHT_JOIN $TABLE{OCCURRENCE_MATRIX} as o using (occurrence_no)
-			STRAIGHT_JOIN $COLL_MATRIX as c using (collection_no)
+			STRAIGHT_JOIN $TABLE{COLLECTION_MATRIX} as c using (collection_no)
 			$inner_join_list
 		WHERE $filter_string";
 	    
@@ -3183,7 +3310,7 @@ sub list_occs_associated {
 			count(distinct specimen_no) as n_refspecs,
 			count(distinct collection_no) as n_refcolls
 		FROM ref_collect as base
-			LEFT JOIN refs as r using (reference_no)
+			LEFT JOIN $TABLE{REFERENCE_DATA} as r using (reference_no)
 			$outer_join_list
 		GROUP BY base.reference_no ORDER BY $order $limit";
 	
@@ -3240,13 +3367,22 @@ sub list_occs_strata {
     
     push @filters, $access_filter;
     
+    # [Added by Claude under the guidance of Michael McClennen: only strata that have a
+    # name are returned. The occurrences in collections without one were returned as a
+    # stratum with no name.]
+    
+    push @filters, "(cs.grp <> '' or cs.formation <> '' or cs.member <> '')";
+    
     my $filter_string = join(' and ', @filters);
     
     # Figure out the order in which we should return the strata.  If none
     # is selected by the options, sort by name ascending.
+    # [Changed by Claude under the guidance of Michael McClennen: empty names are skipped
+    # in finding the first name of each stratum. They are empty strings rather than null,
+    # so the strata without a group were ordered as if their name was empty.]
     
     my $order_clause = $request->PB2::CollectionData::generate_strata_order_clause({ rank_table => 's' }) ||
-	"coalesce(cs.grp, cs.formation, cs.member), cs.formation, cs.member";
+	"coalesce(nullif(cs.grp, ''), nullif(cs.formation, ''), cs.member), cs.formation, cs.member";
     
     # If the 'strict' parameter was given, make sure we haven't generated any
     # warnings. 
@@ -3275,8 +3411,8 @@ sub list_occs_strata {
     
     $request->{main_sql} = "
 	SELECT $calc $fields
-	FROM $TABLE{OCCURRENCE_MATRIX} as o STRAIGHT_JOIN $COLL_MATRIX as c using (collection_no)
-		JOIN $COLL_STRATA as cs using (collection_no)
+	FROM $TABLE{OCCURRENCE_MATRIX} as o STRAIGHT_JOIN $TABLE{COLLECTION_MATRIX} as c using (collection_no)
+		JOIN $TABLE{COLLECTION_STRATA} as cs using (collection_no)
 		$join_list
         WHERE $filter_string
 	GROUP BY cs.grp, cs.formation, cs.member
@@ -3934,13 +4070,23 @@ sub generateQuickDivFilters {
 	push @filters, "contains(geomfromtext($polygon), s.loc)";
     }
     
+    # [Changed by Claude under the guidance of Michael McClennen: the value of 'loc' is
+    # checked and quoted, as in generateMainFilters. It was put into the query as given,
+    # so that a valid geometry got a 500 response, and a value beginning like one could
+    # change the query.]
+    
     if ( my $loc = $request->clean_param('loc') )
     {
-	push @filters, "contains(geomfromtext($loc), s.loc)";
+	die $request->exception(400, "the value of 'loc' must be no more than 5000 characters")
+	    if length($loc) > 5000;
+	die $request->exception(400, "the value of 'loc' must be a geometry in WKT format")
+	    unless $loc =~ /^[a-zA-Z]+\s*[(]/;
+	my $quoted = $dbh->quote($loc);
+	push @filters, "contains(geomfromtext($quoted), s.loc)";
     }
     
     # At this point, if no geographic parameters have been specified then we
-    # indicate to use the $DIV_GLOBAL table instead of $DIV_MATRIX.
+    # indicate to use the $TABLE{DIVERSITY_GLOBAL} table instead of $TABLE{DIVERSITY_MATRIX}.
     
     $tables_ref->{use_global} = 1 unless @filters;
     
@@ -4089,78 +4235,78 @@ sub generateJoinList {
     
     my $t = $tables->{tv} ? 'tv' : 't';
     
-    $join_list .= "STRAIGHT_JOIN collections as cc on c.collection_no = cc.collection_no\n"
+    $join_list .= "STRAIGHT_JOIN $TABLE{COLLECTION_DATA} as cc on c.collection_no = cc.collection_no\n"
 	if $tables->{cc};
     $join_list .= "STRAIGHT_JOIN $TABLE{OCCURRENCE_DATA} as oc on o.occurrence_no = oc.occurrence_no\n"
 	if $tables->{oc};
-    $join_list .= "JOIN coll_strata as cs on cs.collection_no = c.collection_no\n"
+    $join_list .= "JOIN $TABLE{COLLECTION_STRATA} as cs on cs.collection_no = c.collection_no\n"
 	if $tables->{cs};
-    $join_list .= "JOIN authorities as at on at.taxon_no = o.taxon_no\n"
+    $join_list .= "JOIN $TABLE{AUTHORITY_DATA} as at on at.taxon_no = o.taxon_no\n"
 	if $tables->{at};
     
     if ( $tables->{lump} )
     {
 	delete $tables->{pl};
-	$join_list .= "LEFT JOIN taxon_lower as pl on pl.orig_no = o.orig_no\n";
+	$join_list .= "LEFT JOIN $TABLE{TAXON_LOWER} as pl on pl.orig_no = o.orig_no\n";
 	
 	if ( $tables->{lump} eq 'subgenus' )	{
-	    $join_list .= "LEFT JOIN taxon_trees as t on t.orig_no = coalesce(pl.subgenus_no, pl.genus_no)\n";
+	    $join_list .= "LEFT JOIN $TABLE{TAXON_TREES} as t on t.orig_no = coalesce(pl.subgenus_no, pl.genus_no)\n";
 	} else {
-	    $join_list .= "LEFT JOIN taxon_trees as t on t.orig_no = pl.genus_no\n";
+	    $join_list .= "LEFT JOIN $TABLE{TAXON_TREES} as t on t.orig_no = pl.genus_no\n";
 	}
     }
 
     elsif ( $tables->{t_lft} )
     {
-	$join_list .= "LEFT JOIN taxon_trees as t use index (lft) on t.orig_no = o.orig_no\n"
+	$join_list .= "LEFT JOIN $TABLE{TAXON_TREES} as t use index (lft) on t.orig_no = o.orig_no\n"
 	    if $tables->{t};
     }
     
     else
     {
-	$join_list .= "LEFT JOIN taxon_trees as t on t.orig_no = o.orig_no\n"
+	$join_list .= "LEFT JOIN $TABLE{TAXON_TREES} as t on t.orig_no = o.orig_no\n"
 	    if $tables->{t};
     }
     
-    $join_list .= "LEFT JOIN taxon_trees as tv on tv.orig_no = t.accepted_no\n"
+    $join_list .= "LEFT JOIN $TABLE{TAXON_TREES} as tv on tv.orig_no = t.accepted_no\n"
 	if $tables->{tv} || $tables->{e};
-    $join_list .= "LEFT JOIN taxon_lower as pl on pl.orig_no = $t.orig_no\n"
+    $join_list .= "LEFT JOIN $TABLE{TAXON_LOWER} as pl on pl.orig_no = $t.orig_no\n"
 	if $tables->{pl};
-    $join_list .= "LEFT JOIN taxon_ints as ph on ph.ints_no = $t.ints_no\n"
+    $join_list .= "LEFT JOIN $TABLE{TAXON_INTS} as ph on ph.ints_no = $t.ints_no\n"
 	if $tables->{ph};
-    $join_list .= "LEFT JOIN taxon_attrs as v on v.orig_no = $t.orig_no\n"
+    $join_list .= "LEFT JOIN $TABLE{TAXON_ATTRS} as v on v.orig_no = $t.orig_no\n"
 	if $tables->{v};
-    $join_list .= "LEFT JOIN taxon_names as nm on nm.taxon_no = o.taxon_no\n"
+    $join_list .= "LEFT JOIN $TABLE{TAXON_NAMES} as nm on nm.taxon_no = o.taxon_no\n"
 	if $tables->{nm};
-    $join_list .= "LEFT JOIN taxon_names as ns on ns.taxon_no = t.spelling_no\n"
+    $join_list .= "LEFT JOIN $TABLE{TAXON_NAMES} as ns on ns.taxon_no = t.spelling_no\n"
 	if $tables->{nm} && $tables->{t};
-    $join_list .= "LEFT JOIN authorities as a on a.taxon_no = t.orig_no\n"
+    $join_list .= "LEFT JOIN $TABLE{AUTHORITY_DATA} as a on a.taxon_no = t.orig_no\n"
 	if $tables->{a} && $tables->{t};
     
-    $join_list .= "LEFT JOIN refs as r on r.reference_no = o.reference_no\n" 
+    $join_list .= "LEFT JOIN $TABLE{REFERENCE_DATA} as r on r.reference_no = o.reference_no\n" 
 	if $tables->{r};
-    $join_list .= "LEFT JOIN person as ppa on ppa.person_no = c.authorizer_no\n"
+    $join_list .= "LEFT JOIN $TABLE{PERSON_DATA} as ppa on ppa.person_no = c.authorizer_no\n"
 	if $tables->{ppa};
-    $join_list .= "LEFT JOIN person as ppe on ppe.person_no = c.enterer_no\n"
+    $join_list .= "LEFT JOIN $TABLE{PERSON_DATA} as ppe on ppe.person_no = c.enterer_no\n"
 	if $tables->{ppe};
-    $join_list .= "LEFT JOIN person as ppm on ppm.person_no = c.modifier_no\n"
+    $join_list .= "LEFT JOIN $TABLE{PERSON_DATA} as ppm on ppm.person_no = c.modifier_no\n"
 	if $tables->{ppm};
-    $join_list .= "LEFT JOIN $INTERVAL_MAP as im on im.early_age = $mt.early_age and im.late_age = $mt.late_age and scale_no = 1\n"
+    $join_list .= "LEFT JOIN $TABLE{INTERVAL_MAP} as im on im.early_age = $mt.early_age and im.late_age = $mt.late_age and scale_no = 1\n"
 	if $tables->{im};
     
-    $join_list .= "LEFT JOIN $INTERVAL_DATA as ei on ei.interval_no = c.early_int_no\n"
+    $join_list .= "LEFT JOIN $TABLE{INTERVAL_DATA} as ei on ei.interval_no = c.early_int_no\n"
 	if $tables->{ei};
-    $join_list .= "LEFT JOIN $INTERVAL_DATA as li on li.interval_no = c.late_int_no\n"
+    $join_list .= "LEFT JOIN $TABLE{INTERVAL_DATA} as li on li.interval_no = c.late_int_no\n"
 	if $tables->{li};
-    $join_list .= "LEFT JOIN $COUNTRY_MAP as ccmap on ccmap.cc = c.cc\n"
+    $join_list .= "LEFT JOIN $TABLE{COUNTRY_MAP} as ccmap on ccmap.cc = c.cc\n"
 	if $tables->{ccmap};
     
-    $join_list .= "\t\tLEFT JOIN taxon_ecotaph as e on e.orig_no = tv.orig_no\n"
+    $join_list .= "\t\tLEFT JOIN $TABLE{TAXON_ECOTAPH} as e on e.orig_no = tv.orig_no\n"
 	if $tables->{e};
-    $join_list .= "\t\tLEFT JOIN taxon_etbasis as etb on etb.orig_no = tv.orig_no\n"
+    $join_list .= "\t\tLEFT JOIN $TABLE{TAXON_ETBASIS} as etb on etb.orig_no = tv.orig_no\n"
 	if $tables->{etb};
     
-    $join_list .= "LEFT JOIN $COLL_LITH as cl on cl.collection_no = c.collection_no\n"
+    $join_list .= "LEFT JOIN $TABLE{COLLECTION_LITHS} as cl on cl.collection_no = c.collection_no\n"
 	if $tables->{cl};
 
     $join_list .= "LEFT JOIN (SELECT occurrence_no, count(*) as n_specs FROM $TABLE{SPECIMEN_DATA} group by occurrence_no) as sc on sc.occurrence_no = o.occurrence_no\n" if $tables->{sc};
@@ -4216,16 +4362,16 @@ sub generateQuickDivJoins {
     
     # Create the necessary join expressions.
     
-    $join_list .= "JOIN interval_data as i using (interval_no)\n"
+    $join_list .= "JOIN $TABLE{INTERVAL_DATA} as i using (interval_no)\n"
 	if $tables->{i};
     
-    $join_list .= "JOIN bin_loc as bl using (bin_id)\n"
+    $join_list .= "JOIN $TABLE{SUMMARY_LOC} as bl using (bin_id)\n"
 	if $tables->{bl};
     
-    $join_list .= "JOIN taxon_trees as t on t.orig_no = $mt.ints_no\n"
+    $join_list .= "JOIN $TABLE{TAXON_TREES} as t on t.orig_no = $mt.ints_no\n"
 	if $tables->{t} && $mt ne 'p';
     
-    $join_list .= "JOIN taxon_trees as t on t.orig_no = coalesce(p.order_no, p.class_no, p.phylum_no)\n"
+    $join_list .= "JOIN $TABLE{TAXON_TREES} as t on t.orig_no = coalesce(p.order_no, p.class_no, p.phylum_no)\n"
 	if $tables->{t} && $mt eq 'p';
     
     return $join_list;
@@ -4839,7 +4985,7 @@ sub process_occs_for_display {
     
     my $dbh = $request->{dbh};
 
-    my $sql = "SELECT orig_no, name, lft FROM taxon_trees WHERE orig_no in ('$taxon_string')";
+    my $sql = "SELECT orig_no, name, lft FROM $TABLE{TAXON_TREES} WHERE orig_no in ('$taxon_string')";
 
     $request->{ds}->debug_line("$sql\n\n") if $request->debug;
     

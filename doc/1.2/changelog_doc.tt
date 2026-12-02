@@ -1004,7 +1004,11 @@ match up the reference_no values.
 
 =item *
 
-No changes to the operations L<taxa/auto|node:taxa/auto>, L<taxa/thumb|node:taxa/thumb>, L<taxa/icon|node:taxa/icon>.
+No changes to the operations L<taxa/auto|node:taxa/auto>, L<taxa/thumb|node:taxa/thumb>, C<taxa/icon>.
+
+=for comment Changed by Claude under the guidance of Michael McClennen: taxa/icon is not
+linked, since the operation is no longer available. A comment in the template syntax cannot
+be used in this file, which contains the start of a template tag in the text.
 
 =back
 

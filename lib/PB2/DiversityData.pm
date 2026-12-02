@@ -17,6 +17,11 @@ use TaxonDefs qw(%UNS_NAME %TAXON_RANK);
 use IntervalBase qw(ts_boundary_list ts_boundary_no ts_boundary_name ts_boundary_next
 		    INTL_SCALE BIN_SCALE);
 use Taxonomy;
+
+# [Added by Claude under the guidance of Michael McClennen: the fields of the Taxonomy
+# object hold table specifiers, which are looked up in %TABLE.]
+
+use TableDefs qw(%TABLE);
 use ExternalIdent qw(extract_num);
 
 use Try::Tiny;
@@ -571,7 +576,7 @@ sub generate_taxon_table_ints {
     
     # Initialize the variables necessary for enumerating the taxonomy.
     
-    my (%base_taxa);
+    my (%base_taxa, %unclassified);
     my $total_count = 0;
     my $missing_count = 0;
     
@@ -592,13 +597,50 @@ sub generate_taxon_table_ints {
 	
 	my $rank = $r->{rank};
 	
-	# Occurrences with ints_no = 0 cannot be properly displayed, since we
-	# have no idea where in the taxonomic hierarchy they are supposed to
-	# be.  So count them and otherwise ignore them.
+	# Occurrences with ints_no = 0 are of taxa that are not placed in the taxonomic
+	# hierarchy, so we have no idea where in the tree they are supposed to be.
+	# [Changed by Claude under the guidance of Michael McClennen: they are counted at
+	# their own taxa, which are listed after the tree. A genus has its species below
+	# it, as in the tree. They were skipped.]
 	
 	unless ( $r->{ints_no} )
 	{
 	    $missing_count++;
+	    
+	    my $taxon_no = $r->{accepted_no} || $r->{orig_no};
+	    
+	    if ( $rank <= 5 && ($r->{genus_no} || $rank == 5) )
+	    {
+		my $genus_no = $r->{genus_no} || $taxon_no;
+		my $genus_node = $taxon_node{$genus_no} //= { taxon_rank => 5, n_occs => 0,
+							      taxon_name => $r->{genus} };
+		$unclassified{$genus_no} = 1;
+		
+		if ( $count_rank <= 3 && $rank <= 3 )
+		{
+		    my $species_no = $r->{species_no} || $taxon_no;
+		    my $species_node = $taxon_node{$species_no} //= { taxon_rank => 3, n_occs => 0,
+								      taxon_name => $r->{species} };
+		    $genus_node->{chld}{$species_no} = 1;
+		    $species_node->{n_occs}++;
+		}
+		
+		else
+		{
+		    $genus_node->{n_occs}++;
+		}
+	    }
+	    
+	    else
+	    {
+		my $node_no = $rank < 3 && $r->{species_no} ? $r->{species_no} : $taxon_no;
+		my $node_rank = $rank < 3 ? 3 : $rank;
+		my $node = $taxon_node{$node_no} //= { taxon_rank => $node_rank, n_occs => 0,
+						       taxon_name => $r->{ident_name} };
+		$unclassified{$node_no} = 1;
+		$node->{n_occs}++;
+	    }
+	    
 	    next OCCURRENCE;
 	}
 	
@@ -743,7 +785,7 @@ sub generate_taxon_table_ints {
     
     my $check_count = 0;
     
-    foreach my $base_no ( keys %base_taxa )
+    foreach my $base_no ( keys %base_taxa, keys %unclassified )
     {
 	$request->count_taxa($base_no);
 	$check_count += $taxon_node{$base_no}{n_occs};
@@ -751,7 +793,7 @@ sub generate_taxon_table_ints {
     
     unless ( $total_count == $check_count )
     {
-	my $deficit = $total_count - $check_count - $missing_count;
+	my $deficit = $total_count - $check_count;
 	$request->add_warning("Something went wrong.  $deficit occurrences were missed.")
 	    if $deficit;
     }
@@ -772,6 +814,15 @@ sub generate_taxon_table_ints {
     foreach my $base_no ( @sorted_taxa )
     {
 	$request->add_result_records($options, $base_no, 0);
+    }
+    
+    # Then the taxa that are not placed in the hierarchy, in order of name.
+    # [Added by Claude under the guidance of Michael McClennen]
+    
+    foreach my $taxon_no ( sort { ($taxon_node{$a}{taxon_name} || '~') cmp
+				  ($taxon_node{$b}{taxon_name} || '~') } keys %unclassified )
+    {
+	$request->add_result_records($options, $taxon_no, 0);
     }
 
     # If we didn't set the 'container_no' field for any taxon, then delete that output field.
@@ -915,7 +966,12 @@ sub generate_taxon_table_full {
 		    {
 			$subgenus_node = $taxon_node{$subgenus_no} = { taxon_rank => 4, n_occs => 0,
 								       taxon_name => $subgenus_name };
-			$added_taxa{$genus_no} = 1 if $reso_rank <= 4;
+			
+			# [Changed by Claude under the guidance of Michael McClennen: the
+			# subgenus is added. It was the genus, so the information about
+			# the subgenus was not fetched.]
+			
+			$added_taxa{$subgenus_no} = 1 if $reso_rank <= 4;
 		    }
 		    
 		    $genus_node->{chld}{$subgenus_no} = 1;
@@ -964,14 +1020,32 @@ sub generate_taxon_table_full {
 		    
 		    $request->track_time($species_node, $r) if $track_time;
 		}
-		
-		$subgenus_node->{n_occs}++ if $subgenus_node;
-		$genus_node->{n_occs}++ if $genus_node;
 	    }
+	    
+	    # [Changed by Claude under the guidance of Michael McClennen: each occurrence
+	    # is counted only at the most specific of these nodes, since count_taxa adds
+	    # the count of each node to those above it. An occurrence of a species was
+	    # also counted directly at its genus and subgenus, so that the number of
+	    # occurrences of each genus (and of every taxon above it) included those of
+	    # its species twice. An occurrence identified to a subgenus was counted at the
+	    # genus.]
 	    
 	    else
 	    {
-		$genus_node->{n_occs}++ if $genus_node;
+		if ( $subgenus_node )
+		{
+		    $subgenus_node->{n_occs}++;
+		}
+		
+		elsif ( $genus_node )
+		{
+		    $genus_node->{n_occs}++;
+		}
+		
+		else
+		{
+		    $higher_node->{n_occs}++;
+		}
 	    }
 	}
 	
@@ -1006,6 +1080,14 @@ sub generate_taxon_table_full {
     
     my $options = $request->generate_occs_taxa_options;
     
+    # If 'depth' was specified, get the depth of each taxon in the taxonomic hierarchy, so
+    # that the taxa are selected as for taxa/list.
+    # [Added by Claude under the guidance of Michael McClennen]
+    
+    my $depth = $request->clean_param('depth');
+    
+    $request->get_taxon_depths if $depth;
+    
     # Now traverse the tree again and produce the appropriate output.
     
     $container_was_set = undef;
@@ -1015,6 +1097,11 @@ sub generate_taxon_table_full {
     
     foreach my $base_no ( @sorted_taxa )
     {
+	# With 'depth', only the taxa at most that many levels below this base taxon are
+	# returned. [Added by Claude under the guidance of Michael McClennen]
+	
+	$options->{max_depth} = ($taxon_node{$base_no}{depth} || 0) + $depth if $depth;
+	
 	$request->add_result_records($options, $base_no, 0);
     }
     
@@ -1177,6 +1264,33 @@ sub get_upper_taxa {
 	# from the currently selected set rather than using the global count.
 	
 	$taxon_node{$taxon_no}{n_occs} = 0;
+    }
+}
+
+
+# get_taxon_depths ( )
+#
+# Fill in the depth in the taxonomic hierarchy of each node in %taxon_node that
+# represents a taxon. The other nodes, which represent unspecified taxa, are left alone.
+# [Added by Claude under the guidance of Michael McClennen]
+
+sub get_taxon_depths {
+    
+    my ($request) = @_;
+    
+    my $dbh = $request->get_connection;
+    my $tree_table = $TABLE{$request->{my_taxonomy}->{TREE_TABLE}};
+    
+    my @taxon_nos = grep { /^\d+$/ } keys %taxon_node;
+    
+    while ( my @batch = splice(@taxon_nos, 0, 500) )
+    {
+	my $id_list = join(',', @batch);
+	
+	my $rows = $dbh->selectall_arrayref("
+		SELECT orig_no, depth FROM $tree_table WHERE orig_no in ($id_list)");
+	
+	$taxon_node{$_->[0]}{depth} = $_->[1] foreach @$rows;
     }
 }
 
@@ -1472,10 +1586,15 @@ sub generate_occs_taxa_options {
 	}
     }
     
-    if ( my $status = $request->clean_param('taxon_status') )
-    {
-	$options->{status} = $status;
-    }
+    # [Removed by Claude under the guidance of Michael McClennen: 'taxon_status' is not
+    # applied again to the taxa of the tree. It selects the occurrences, as for occs/list,
+    # and the tree is of their accepted taxa. The taxon nodes have no status, so the
+    # values 'junior' and 'invalid' left out every taxon.]
+    
+    # if ( my $status = $request->clean_param('taxon_status') )
+    # {
+    # 	$options->{status} = $status;
+    # }
     
     return $options;
 }
@@ -1517,6 +1636,17 @@ sub add_result_records {
     my $rank = $node->{taxon_rank};
     return if $rank < $request->{my_reso_rank};
     
+    # Skip any taxon more than the specified number of levels below the base taxon, and
+    # its subtaxa. A node that is not in the taxonomic hierarchy, such as an unspecified
+    # family, counts as one level below the node that contains it.
+    # [Added by Claude under the guidance of Michael McClennen]
+    
+    if ( defined $options->{max_depth} )
+    {
+	$node->{depth} //= $taxon_node{$container_no}{depth} + 1 if $container_no;
+	return if defined $node->{depth} && $node->{depth} > $options->{max_depth};
+    }
+    
     # Skip any taxon that falls below the minimum specified rank.
     
     if ( $options->{min_rank} && $node->{max_rank} )
@@ -1528,9 +1658,13 @@ sub add_result_records {
     # part of the taxonomic hierarchy.  So generate a "NONE_SPECIFIED" name
     # appropriate to the taxon rank.
     
+    # [Changed by Claude under the guidance of Michael McClennen: the rank is translated
+    # into the code ('NF' etc.) by which %UNS_NAME is keyed. It was looked up by rank, so
+    # these taxa had no name.]
+    
     unless ( $node->{orig_no} )
     {
-	$node->{taxon_name} = $UNS_NAME{$rank || 0};
+	$node->{taxon_name} = $UNS_NAME{$uns_prefix{$rank || 0} // 'NT'};
 	#unless $node->{taxon_name} && $node->{taxon_name} ne '~';
 	$node->{orig_no} = $taxon_no;
     }
@@ -1824,8 +1958,8 @@ sub generate_prevalence {
     $orig_string ||= '0';
     
     my $sql = "
-	SELECT orig_no, name, lft, rgt, image_no FROM $taxonomy->{TREE_TABLE}
-		JOIN $taxonomy->{ATTRS_TABLE} using (orig_no)
+	SELECT orig_no, name, lft, rgt, image_no FROM $TABLE{$taxonomy->{TREE_TABLE}}
+		JOIN $TABLE{$taxonomy->{ATTRS_TABLE}} using (orig_no)
 	WHERE orig_no in ($orig_string)";
     
     my $taxa = $dbh->selectall_arrayref($sql, { Slice => { } });

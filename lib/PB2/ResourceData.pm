@@ -174,6 +174,16 @@ sub initialize {
     	{ allow => '1.2:special_params' },
 	"^You can also use any of the L<special parameters|node:special> with this request");
     
+    # [Added by Claude under the guidance of Michael McClennen: the ruleset for
+    # eduresources/inactive. Without it, no parameter was accepted, and every request got
+    # a 400 response.]
+    
+    $ds->define_ruleset('1.2:eduresources:inactive' =>
+	{ allow => '1.2:eduresources:selector' },
+	{ optional => 'SPECIAL(show)', valid => '1.2:eduresources:optional_output' },
+    	{ allow => '1.2:special_params' },
+	"^You can also use any of the L<special parameters|node:special> with this request");
+    
     $RESOURCE_IDFIELD = $ds->config_value('eduresources_idfield') || 'id';
     $RESOURCE_IMG_DIR = $ds->config_value('eduresources_img_dir');
     $RESOURCE_IMG_PATH = $ds->config_value('eduresources_img_path');
@@ -212,6 +222,23 @@ sub get_resource {
     {
 	my $perms = $request->authenticate;
 	$active = 1 unless $perms->role ne 'none';
+	
+	# [Added by Claude under the guidance of Michael McClennen: a user who may view
+	# only their own submissions is shown the active version of anyone else's, as
+	# someone who is not logged in is. Every logged-in user was shown the master
+	# version of any record, with the submitter's email address.]
+	
+	if ( ! $active && $perms->check_table_permission('RESOURCE_QUEUE', 'view') ne 'view' )
+	{
+	    my ($enterer_no, $enterer_id) = $dbh->selectrow_array("
+		SELECT enterer_no, enterer_id FROM $TABLE{RESOURCE_QUEUE}
+		WHERE eduresource_no = $id");
+	    
+	    my $own = ($perms->enterer_no && $enterer_no && $enterer_no eq $perms->enterer_no) ||
+		($perms->user_id && $enterer_id && $enterer_id eq $perms->user_id);
+	    
+	    $active = 1 unless $own;
+	}
     }
     
     # Delete unnecessary output fields, and select the enterer id if appropriate.
@@ -246,11 +273,16 @@ sub get_resource {
     
     # Generate the main query.
     
+    # [Changed by Claude under the guidance of Michael McClennen: the status of an active
+    # resource is given, from the queue table, as for the others.]
+    
     if ( $active )
     {
 	$request->{main_sql} = "
-	SELECT edr.*, group_concat(tg.tag_id) as tags $extra_fields FROM $TABLE{RESOURCE_ACTIVE} as edr
+	SELECT edr.*, edq.status, group_concat(distinct tg.tag_id) as tags $extra_fields
+	FROM $TABLE{RESOURCE_ACTIVE} as edr
 		left join $TABLE{RESOURCE_TAGS} as tg on tg.resource_id = edr.$RESOURCE_IDFIELD
+		left join $TABLE{RESOURCE_QUEUE} as edq on edr.$RESOURCE_IDFIELD = edq.eduresource_no
 		$join_list
         WHERE edr.$RESOURCE_IDFIELD = $id
 	GROUP BY edr.$RESOURCE_IDFIELD";
@@ -327,6 +359,15 @@ sub list_resources {
 	push @filters, "$status_table.status in ('$status_string')";
     }
 
+    # [Added by Claude under the guidance of Michael McClennen: eduresources/inactive
+    # selects the inactive resources, as documented. It selected the same records as
+    # eduresources/list.]
+    
+    if ( $arg && $arg eq 'inactive' )
+    {
+	push @filters, "edr.status = 'inactive'";
+    }
+    
     # If we have 'post' but not 'view' permission on the table, then implicitly select only those
     # records entered by the user.
     
@@ -341,6 +382,12 @@ sub list_resources {
     {
 	$perms ||= $request->authenticate($TABLE{RESOURCE_QUEUE});
 	
+	# [Changed by Claude under the guidance of Michael McClennen: each clause is added
+	# only if the user has a nonzero enterer number or a login identifier. The quoted
+	# value was tested, which is true even for '0', so that a user without an enterer
+	# number was shown every record whose enterer number is 0. The clauses are put in
+	# parentheses, since they are joined to the other filters with 'and'.]
+	
 	if ( $enterer eq 'me' )
 	{
 	    my $enterer_no = $dbh->quote($perms->enterer_no);
@@ -348,12 +395,12 @@ sub list_resources {
 	    
 	    my @clauses;
 	    
-	    push @clauses, "edr.enterer_no = $enterer_no" if $enterer_no;
-	    push @clauses, "edr.enterer_id = $user_id" if $user_id;
+	    push @clauses, "edr.enterer_no = $enterer_no" if $perms->enterer_no;
+	    push @clauses, "edr.enterer_id = $user_id" if $perms->user_id;
 	    push @clauses, "edr.enterer_no = -1" unless @clauses;
 	    
 	    my $filter_str = join(' or ', @clauses);
-	    push @filters, $filter_str;
+	    push @filters, "($filter_str)";
 	}
 	
 	elsif ( $enterer eq 'auth' )
@@ -363,13 +410,13 @@ sub list_resources {
 	    
 	    my @clauses;
 	    
-	    push @clauses, "edr.enterer_no = $enterer_no" if $enterer_no;
-	    push @clauses, "edr.authorizer_no = $enterer_no" if $enterer_no;
-	    push @clauses, "edr.enterer_id = $user_id" if $user_id;
+	    push @clauses, "edr.enterer_no = $enterer_no" if $perms->enterer_no;
+	    push @clauses, "edr.authorizer_no = $enterer_no" if $perms->enterer_no;
+	    push @clauses, "edr.enterer_id = $user_id" if $perms->user_id;
 	    push @clauses, "edr.enterer_no = -1" unless @clauses;
 	    
 	    my $filter_str = join(' or ', @clauses);
-	    push @filters, $filter_str;
+	    push @filters, "($filter_str)";
 	}
 	
 	else
@@ -380,9 +427,12 @@ sub list_resources {
     
     # Check for other filter parameters.
     
+    # [Changed by Claude under the guidance of Michael McClennen: the title matches if it
+    # contains the given word or phrase, as documented. It had to match the whole title.]
+    
     if ( my $title = $request->clean_param('title') )
     {
-	my $quoted = $dbh->quote("${title}");
+	my $quoted = $dbh->quote("%${title}%");
 	push @filters, "edr.title like $quoted";
     }
     
@@ -393,9 +443,12 @@ sub list_resources {
 	
 	foreach my $t ( @tags )
 	{
-	    if ( $t =~ /^\d+$/ )
+	    # [Changed by Claude under the guidance of Michael McClennen: a tag identifier
+	    # is accepted with the prefix 'etg:', as eduresources/tags gives it in JSON.]
+	    
+	    if ( $t =~ /^(?:etg:)?(\d+)$/i )
 	    {
-		push @tag_ids, $t;
+		push @tag_ids, $1;
 	    }
 	    
 	    elsif ( $TAG_VALUE{lc $t} )
@@ -415,25 +468,33 @@ sub list_resources {
 	$tables->{edt} = 1;
     }
     
+    # [Changed by Claude under the guidance of Michael McClennen: each keyword is quoted,
+    # with the special characters of regular expressions escaped. It was put into the
+    # query as given, so that a quote got a 500 response and the value could change the
+    # query. A record must contain every keyword, in its title or description, as
+    # documented; it was selected if it contained any of them.]
+    
     if ( my @keywords = $request->clean_param_list('keyword') )
     {
 	my @kwfilters;
 	
 	foreach my $k (@keywords)
 	{
-	    push @kwfilters, "edr.title rlike '\\\\b$k\\\\b'";
-	    push @kwfilters, "edr.description rlike '\\\\b$k\\\\b'";
+	    (my $pattern = $k) =~ s/([^\w\s])/\\$1/g;
+	    my $quoted = $dbh->quote("\\b$pattern\\b");
+	    
+	    push @kwfilters, "(edr.title rlike $quoted or edr.description rlike $quoted)";
 	}
 	
 	push @kwfilters, "edr.title = 'SELECT_NOTHING'" unless @kwfilters;
 
-	push @filters, '(' . join(' or ', @kwfilters) . ')';
+	push @filters, '(' . join(' and ', @kwfilters) . ')';
     }
     
     # Make sure that we have either one filter expression or 'all_records' was selected or else
     # that we are listing active resources.
     
-    unless ( @filters || $request->clean_param('all_records') || ($arg && $arg eq 'active') )
+    unless ( @filters || $request->clean_param('all_records') || $arg )
     {
 	die $request->exception(400, "Bad request");
     }
@@ -486,10 +547,14 @@ sub list_resources {
     
     # Generate the main query.
     
+    # [Changed by Claude under the guidance of Michael McClennen: the status of each
+    # active resource is given, from the queue table, as for the others. Each tag is
+    # listed once, though the filter by tag adds a row for each tag that matches.]
+    
     if ( $active )
     {
 	$request->{main_sql} = "
-	SELECT $calc edr.*, group_concat(tg.tag_id) as tags $extra_fields
+	SELECT $calc edr.*, edq.status, group_concat(distinct tg.tag_id) as tags $extra_fields
 	FROM $TABLE{RESOURCE_ACTIVE} as edr
 		left join $TABLE{RESOURCE_TAGS} as tg on tg.resource_id = edr.$RESOURCE_IDFIELD
 		left join $TABLE{RESOURCE_QUEUE} as edq on edr.$RESOURCE_IDFIELD = edq.eduresource_no

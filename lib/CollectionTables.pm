@@ -386,6 +386,13 @@ sub buildCollectionTables {
 	
 	logMessage(2, "      summarizing at level $level by geography...");
 	
+	# [Changed by Claude under the guidance of Michael McClennen: the bins summarize
+	# public collections only. They included the collections that are not yet public,
+	# so the counts reported by colls/summary and occs/geosum included them. Requests
+	# with 'private' compute their counts from the collections instead, joining them
+	# to the bins, so an empty bin is added below wherever there are only collections
+	# that are not public.]
+	
 	$sql = "INSERT IGNORE INTO $COLL_BINS_WORK
 			($bin_str, bin_level, interval_no,
 			 n_colls, n_occs, early_age, late_age, lng, lat,
@@ -399,6 +406,7 @@ sub buildCollectionTables {
 		       sqrt(var_pop(lng)+var_pop(lat)),
 		       min(access_level)
 		FROM $COLL_MATRIX_WORK as m
+		WHERE access_level = 0
 		GROUP BY bin_id_$level";
 	
 	# my $level = $i + 1;
@@ -421,11 +429,36 @@ sub buildCollectionTables {
 	# 	       sqrt(var_pop(lng)+var_pop(lat)),
 	# 	       min(access_level)
 	# 	FROM $COLL_MATRIX_WORK as m
+	# 	WHERE access_level = 0
 	# 	GROUP BY bin_id_$level";
 	
 	$result = $dbh->do($sql);
 	
 	logMessage(2, "      generated $result non-empty bins.");
+	
+	# [Added by Claude under the guidance of Michael McClennen: add an empty bin
+	# wherever there are only collections that are not public. Its access level is
+	# above 0, so that only requests with 'private' select it.]
+	
+	$sql = "INSERT IGNORE INTO $COLL_BINS_WORK
+			($bin_str, bin_level, interval_no,
+			 n_colls, n_occs, early_age, late_age, lng, lat,
+			 lng_min, lng_max, lat_min, lat_max, std_dev,
+			 access_level)
+		SELECT $bin_select_str, $level, 0, 0, 0,
+		       max(early_age), min(late_age),
+		       avg(lng), avg(lat),
+		       round(min(lng),5) as lng_min, round(max(lng),5) as lng_max,
+		       round(min(lat),5) as lat_min, round(max(lat),5) as lat_max,
+		       sqrt(var_pop(lng)+var_pop(lat)),
+		       min(access_level)
+		FROM $COLL_MATRIX_WORK as m
+		GROUP BY bin_id_$level
+		HAVING min(access_level) > 0";
+	
+	$result = $dbh->do($sql);
+	
+	logMessage(2, "      generated $result empty bins.");
 	
 	# Add a special row indicating the bin resolution for each level.
 	
@@ -437,6 +470,9 @@ sub buildCollectionTables {
 	$result = $dbh->do($sql);
 	
 	logMessage(2, "      summarizing at level $level by geography and interval...");
+	
+	# [Changed by Claude under the guidance of Michael McClennen: public collections
+	# only, as above.]
 	
 	$sql = "INSERT IGNORE INTO $COLL_BINS_WORK
 			(bin_id, bin_level, interval_no,
@@ -450,6 +486,7 @@ sub buildCollectionTables {
 		       sqrt(var_pop(lng)+var_pop(lat)),
 		       min(access_level)
 		FROM $COLL_MATRIX_WORK as m JOIN $INT_MAJOR_WORK as mm using (early_age, late_age)
+		WHERE m.access_level = 0
 		GROUP BY interval_no, bin_id_$level";
 	
 			# JOIN $INTERVAL_BUFFER as ib using (interval_no)
@@ -460,6 +497,27 @@ sub buildCollectionTables {
 	$result = $dbh->do($sql);
 	
 	logMessage(2, "      generated $result non-empty bins.");
+	
+	# [Added by Claude under the guidance of Michael McClennen: empty bins, as above.]
+	
+	$sql = "INSERT IGNORE INTO $COLL_BINS_WORK
+			(bin_id, bin_level, interval_no,
+			 n_colls, n_occs, early_age, late_age, lng, lat,
+			 lng_min, lng_max, lat_min, lat_max, std_dev,
+			 access_level)
+		SELECT bin_id_$level, $level, interval_no, 0, 0,
+		       max(m.early_age), min(m.late_age), avg(lng), avg(lat),
+		       round(min(lng),5) as lng_min, round(max(lng),5) as lng_max,
+		       round(min(lat),5) as lat_min, round(max(lat),5) as lat_max,
+		       sqrt(var_pop(lng)+var_pop(lat)),
+		       min(access_level)
+		FROM $COLL_MATRIX_WORK as m JOIN $INT_MAJOR_WORK as mm using (early_age, late_age)
+		GROUP BY interval_no, bin_id_$level
+		HAVING min(access_level) > 0";
+	
+	$result = $dbh->do($sql);
+	
+	logMessage(2, "      generated $result empty bins.");
     }
     
     logMessage(2, "    setting point geometries for spatial index...");

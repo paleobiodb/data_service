@@ -10,7 +10,7 @@ use strict;
 
 use base 'Exporter';
 
-our (@EXPORT_OK) = qw(@TREE_TABLE_LIST %TAXON_TABLE %TAXON_RANK %RANK_STRING
+our (@EXPORT_OK) = qw(@TREE_TABLE_LIST %TAXON_TABLE %TAXON_TABLE_SPEC %TAXON_RANK %RANK_STRING
 		      %UNS_NAME %UNS_RANK
 		      %AUTH_TABLE %OPINION_TABLE %OPINION_CACHE %REFS_TABLE
 		      %ATTRS_TABLE %INTS_TABLE %SEARCH_TABLE
@@ -46,6 +46,31 @@ $TAXON_TABLE{taxon_trees} = {
     opcache => 'order_opinions',
     et_base => 'ecotaph',
     refs => 'refs'
+ };
+
+# [Added by Claude under the guidance of Michael McClennen: for each tree table, the
+# specifiers (keys to %TABLE) of the tables associated with it, which the Taxonomy object
+# holds so that its queries name every table through %TABLE.]
+
+our (%TAXON_TABLE_SPEC);
+
+$TAXON_TABLE_SPEC{taxon_trees} = {
+    trees => 'TAXON_TREES',
+    names => 'TAXON_NAMES',
+    attrs => 'TAXON_ATTRS',
+    ages => 'TAXON_AGES',
+    search => 'TAXON_SEARCH',
+    ints => 'TAXON_INTS',
+    lower => 'TAXON_LOWER',
+    counts => 'TAXON_COUNTS',
+    ecotaph => 'TAXON_ECOTAPH',
+    etbasis => 'TAXON_ETBASIS',
+    images => 'TAXON_PICS',
+    
+    authorities => 'AUTHORITY_DATA',
+    opinions => 'OPINION_DATA',
+    opcache => 'OPINION_CACHE',
+    refs => 'REFERENCE_DATA'
  };
 
 # We need to kill $CLASSIC_LIST_CACHE as soon as possible.

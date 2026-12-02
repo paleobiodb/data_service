@@ -27,11 +27,16 @@ use Encode qw(encode_utf8);
 use Term::ReadLine;
 
 use PBDBEdit;
+use ReferenceEdit;
 
 
 # Read the configuration file, and open a database connection.
 
-my ($opt_quiet, $opt_verbose,  $opt_force, $opt_debug, $opt_help);
+# [Changed by Claude under the guidance of Michael McClennen: added --dry-run, which lists
+# the changes an update would make without making them. Only the updates in %DRY_RUN
+# below support it.]
+
+my ($opt_quiet, $opt_verbose,  $opt_force, $opt_debug, $opt_help, $opt_dry_run);
 my ($opt_config);
 
 GetOptions("quiet|q" => \$opt_quiet,
@@ -39,6 +44,7 @@ GetOptions("quiet|q" => \$opt_quiet,
 	   "config|f" => \$opt_config,
 	   "force" => \$opt_force,
 	   "help|h" => \$opt_help,
+	   "dry-run|n" => \$opt_dry_run,
 	   "debug|D" => \$opt_debug) or die;
 
 loadConfig($opt_config);
@@ -72,19 +78,31 @@ die "Could not connect to database: $DBI::errstr\n" unless $pbdb;
 # Determine which update to perform based on @ARGV.
 
 # [Changed by Claude under the guidance of Michael McClennen: added 'empty-species',
-# 'unnamed-occs', and 'orphan-reids'.]
+# 'unnamed-occs', 'orphan-reids', 'name-suffixes', and 'orphan-secrefs'.]
 
 our (%update_routine) = ( limestome => \&UpdateLimestome,
 			  'eodp-taxa' => \&UpdateEODPTaxa,
 			  'empty-species' => \&UpdateEmptySpecies,
 			  'unnamed-occs' => \&DeleteUnnamedOccs,
-			  'orphan-reids' => \&DeleteOrphanReids );
+			  'orphan-reids' => \&DeleteOrphanReids,
+			  'name-suffixes' => \&UpdateNameSuffixes,
+			  'orphan-secrefs' => \&DeleteOrphanSecondaryRefs );
+
+# The updates that support --dry-run. [Added by Claude under the guidance of Michael
+# McClennen]
+
+our (%DRY_RUN) = ( 'name-suffixes' => 1, 'orphan-secrefs' => 1 );
 
 our (@do_update);
 
 foreach my $update_name ( @ARGV )
 {
-    if ( $update_routine{$update_name} )
+    if ( $opt_dry_run && $update_routine{$update_name} && ! $DRY_RUN{$update_name} )
+    {
+	say "The update '$update_name' does not support --dry-run";
+    }
+    
+    elsif ( $update_routine{$update_name} )
     {
 	push @do_update, $update_name;
     }
@@ -98,6 +116,16 @@ foreach my $update_name ( @ARGV )
 unless ( @do_update )
 {
     say "Nothing to update.";
+}
+
+
+# A dry run makes no changes, so it needs no login. [Added by Claude under the guidance of
+# Michael McClennen]
+
+if ( $opt_dry_run )
+{
+    &ExecuteUpdates();
+    exit;
 }
 
 
@@ -618,6 +646,226 @@ sub DeleteOrphanReids {
 	
 	say "Done.";
     }
+}
+
+
+
+# UpdateNameSuffixes ( )
+# 
+# [Added by Claude under the guidance of Michael McClennen.] Some references have a
+# suffix such as 'Jr.' or 'III' in the wrong place, so that the formatted reference
+# reads, for example, 'J. J., Jr. Sepkoski'. This routine moves it to the end of the last
+# name, where the reference entry code puts it:
+# 
+# - in the initials of the first or second author ('R., Jr.' with 'Smith' becomes 'R.'
+#   with 'Smith Jr.');
+# - in the list of other authors, where it is written as a separate item ('J. Pojeta,
+#   Jr., D. Hunt' becomes 'J. Pojeta Jr., D. Hunt');
+# - in the first name of a row of the table of reference authors ('Richard C. Jr.' with
+#   'Hulbert'). For these references the whole author list is given again, so that the
+#   reference record and the table of authors are rebuilt together.
+
+sub UpdateNameSuffixes {
+    
+    say "\nMoving name suffixes such as 'Jr.' to the end of the last name...\n";
+    
+    my $edt = $opt_dry_run ? undef
+	: ReferenceEdit->new($pbdb, { permission => $perms,
+				      table => 'REFERENCE_DATA',
+				      allows => ['FIXUP_MODE', 'CAPITAL'] } );
+    
+    my $suffix_re = qr{ ^ (.*?) [\s,]* \b ( [JjSs]r | II | III | IV ) [.]? $ }xs;
+    my $sql_re = '(^|[ ,.])\\\\s*([Jj]r|[Ss]r|II|III|IV)[.]?$';
+    my (%count, %done);
+    
+    # The suffix in the initials of the first or second author.
+    
+    my $rows = DBHashQuery($pbdb, <<~END_SQL);
+	SELECT reference_no, author1init, author1last, author2init, author2last
+	FROM $TABLE{REFERENCE_DATA}
+	WHERE binary author1init rlike '$sql_re' or binary author2init rlike '$sql_re'
+	ORDER BY reference_no
+	END_SQL
+    
+    foreach my $row ( @$rows )
+    {
+	my $update = { reference_no => $row->{reference_no} };
+	
+	foreach my $n ( 1, 2 )
+	{
+	    my $init = $row->{"author${n}init"} // '';
+	    my $last = $row->{"author${n}last"} // '';
+	    
+	    next unless $last ne '' && $init =~ $suffix_re;
+	    
+	    my ($rest, $suffix) = ($1, normal_suffix($2));
+	    
+	    $update->{"author${n}init"} = $rest;
+	    $update->{"author${n}last"} = "$last $suffix";
+	    
+	    say "    reference $row->{reference_no}: '$init $last' => '$rest $last $suffix'"
+		if $opt_verbose || $opt_dry_run;
+	}
+	
+	next unless keys %$update > 1;
+	
+	$edt->update_record('REFERENCE_DATA', $update) if $edt;
+	$count{initials}++;
+	$done{$row->{reference_no}} = 1;
+    }
+    
+    # The suffix as a separate item in the list of other authors.
+    
+    $rows = DBHashQuery($pbdb, <<~END_SQL);
+	SELECT reference_no, otherauthors FROM $TABLE{REFERENCE_DATA}
+	WHERE binary otherauthors rlike ', *([Jj]r|[Ss]r|II|III|IV)[.]?(,|\$)'
+	ORDER BY reference_no
+	END_SQL
+    
+    foreach my $row ( @$rows )
+    {
+	my $old = $row->{otherauthors};
+	(my $new = $old) =~ s/ \s* , \s* ( [JjSs]r | II | III | IV ) [.]? (?= \s* , | \s* $ ) /
+	    ' ' . normal_suffix($1) /xge;
+	
+	next if $new eq $old;
+	
+	say "    reference $row->{reference_no}: '$old' => '$new'" if $opt_verbose || $opt_dry_run;
+	
+	$edt->update_record('REFERENCE_DATA', { reference_no => $row->{reference_no},
+						otherauthors => $new }) if $edt;
+	$count{others}++;
+    }
+    
+    # The suffix in a first name in the table of reference authors. The whole author
+    # list of each such reference is given again, with the suffix moved.
+    
+    my $refs = DBHashQuery($pbdb, <<~END_SQL);
+	SELECT distinct reference_no FROM $TABLE{REFERENCE_AUTHORS}
+	WHERE binary firstname rlike '$sql_re'
+	ORDER BY reference_no
+	END_SQL
+    
+    foreach my $ref ( @$refs )
+    {
+	my $reference_no = $ref->{reference_no};
+	
+	if ( $done{$reference_no} )
+	{
+	    say "    Skipped reference $reference_no, which was already updated above.";
+	    $count{skipped}++;
+	    next;
+	}
+	
+	my $authors = DBHashQuery($pbdb, <<~END_SQL);
+	    SELECT firstname, lastname FROM $TABLE{REFERENCE_AUTHORS}
+	    WHERE reference_no = $reference_no ORDER BY place
+	    END_SQL
+	
+	# A last name that contains a comma cannot be given in the form 'last, first', so
+	# such a reference is left for someone to fix.
+	
+	if ( grep { ($_->{lastname} // '') =~ /,/ } @$authors )
+	{
+	    say "    Skipped reference $reference_no, which has a last name with a comma.";
+	    $count{skipped}++;
+	    next;
+	}
+	
+	my @names;
+	
+	foreach my $a ( @$authors )
+	{
+	    my $first = $a->{firstname} // '';
+	    my $last = $a->{lastname} // '';
+	    
+	    if ( $first =~ $suffix_re )
+	    {
+		my ($rest, $suffix) = ($1, normal_suffix($2));
+		
+		say "    reference $reference_no: '$first $last' => '$rest $last $suffix'"
+		    if $opt_verbose || $opt_dry_run;
+		
+		($first, $last) = ($rest, "$last $suffix");
+	    }
+	    
+	    push @names, $first ne '' ? "$last, $first" : "$last*";
+	}
+	
+	$edt->update_record('REFERENCE_DATA', { reference_no => $reference_no,
+						authors => \@names }) if $edt;
+	$count{table}++;
+    }
+    
+    say sprintf("    %d references with the suffix in the initials, %d with it in the " .
+		"list of other authors, %d with it in the table of authors.",
+		$count{initials} || 0, $count{others} || 0, $count{table} || 0);
+    say "    Skipped $count{skipped} references." if $count{skipped};
+    
+    if ( $opt_dry_run )
+    {
+	say "\nDry run: nothing was changed.";
+	return;
+    }
+    
+    FinishUpdate($edt);
+}
+
+
+# DeleteOrphanSecondaryRefs ( )
+# 
+# [Added by Claude under the guidance of Michael McClennen.] Some rows of the table of
+# secondary collection references name a reference that does not exist (or the reference
+# number 0). They are listed by colls/list with show=secref, but no reference can be
+# shown for them. This routine deletes them.
+
+sub DeleteOrphanSecondaryRefs {
+    
+    say "\nDeleting secondary collection references whose reference does not exist...\n";
+    
+    my $edt = $opt_dry_run ? undef
+	: PBDBEdit->new($pbdb, { permission => $perms,
+				 table => 'COLLECTION_REFS',
+				 allows => ['FIXUP_MODE'] } );
+    
+    my $rows = DBHashQuery($pbdb, <<~END_SQL);
+	SELECT sr.id, sr.collection_no, sr.reference_no
+	FROM $TABLE{COLLECTION_REFS} as sr
+	    LEFT JOIN $TABLE{REFERENCE_DATA} as r using (reference_no)
+	WHERE r.reference_no is null
+	ORDER BY sr.reference_no, sr.collection_no
+	END_SQL
+    
+    foreach my $row ( @$rows )
+    {
+	say "    Deleting the secondary reference $row->{reference_no} of collection " .
+	    "$row->{collection_no}" if $opt_verbose || $opt_dry_run;
+	
+	$edt->delete_record('COLLECTION_REFS', $row->{id}) if $edt;
+    }
+    
+    say "    Generated " . scalar(@$rows) . " delete records.";
+    
+    if ( $opt_dry_run )
+    {
+	say "\nDry run: nothing was changed.";
+	return;
+    }
+    
+    FinishUpdate($edt);
+}
+
+
+# normal_suffix ( suffix )
+# 
+# Return the suffix in its usual form: 'Jr.' and 'Sr.' with a capital and a period, and
+# Roman numerals as they are. [Added by Claude under the guidance of Michael McClennen]
+
+sub normal_suffix {
+    
+    my ($suffix) = @_;
+    
+    return $suffix =~ /^([JjSs])r/ ? uc($1) . 'r.' : $suffix;
 }
 
 

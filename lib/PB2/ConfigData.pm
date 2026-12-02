@@ -10,7 +10,12 @@ package PB2::ConfigData;
 
 use strict;
 
-use TableDefs qw(%TABLE $COLL_BINS $COLL_LITH);
+# [Changed by Claude under the guidance of Michael McClennen: the queries name every table
+# through %TABLE, rather than directly or through constants such as $COLL_MATRIX, which
+# in test mode named the real tables instead of the test tables. The constants are no
+# longer imported.]
+
+use TableDefs qw(%TABLE);
 use CoreTableDefs;
 use TaxonDefs qw(%TAXON_RANK %RANK_STRING);
 
@@ -62,12 +67,15 @@ sub initialize {
 	    "Return continent names and their corresponding codes.",
 	{ value => 'countries', maps_to => '1.2:config:countries' },
 	    "Return country names and the corresponding ISO-3166-1 country codes.",
+	# [Changed by Claude under the guidance of Michael McClennen: the text lists what
+	# the block includes. It listed preferences, which it does not include, and left
+	# out museums, abundance units, and plant organs.]
 	{ value => 'collblock', maps_to => '1.2:config:collblock' },
 	    "Return all of the information necessary for editing collections:",
 	    "lithologies, lithifications, minor lithologies, lithology adjectives,",
 	    "environments, tectonic settings, collection methods, dating methods,",
 	    "collection/preservation modes, collection coverage, collection type,",
-	    "research groups, and current preferences",
+	    "research groups, museums, abundance units, and plant organs.",
 	{ value => 'lithblock', maps_to => '1.2:config:lithblock' },
 	    "Return lithologies, lithology types, minor lithologies, and lithology adjectives.",
 	{ value => 'lithologies', maps_to => '1.2:config:lithologies' },
@@ -84,9 +92,12 @@ sub initialize {
 	    "Return environment types.",
 	{ value => 'tecs', maps_to => '1.2:config:tecsettings' },
 	    "Return tectonic settings.",
-	{ value => 'collmet', maps_to => '1.2:config:collmet' },
+	# [Changed by Claude under the guidance of Michael McClennen: the names of the
+	# blocks are those defined below. They were misspelled, so that these values gave
+	# only a warning.]
+	{ value => 'collmet', maps_to => '1.2:config:collmets' },
 	    "Return collection methods.",
-	{ value => 'datemet', maps_to => '1.2:config:datemet' },
+	{ value => 'datemet', maps_to => '1.2:config:datemets' },
 	    "Return dating methods.",
 	{ value => 'colltype', maps_to => '1.2:config:colltypes' },
 	    "Return collection types.",
@@ -308,6 +319,10 @@ sub initialize {
 	{ output => 'description', com_name => 'dsc'},
 	    "Description of the model, including the bibliographic reference for the source.");
     
+    # [Changed by Claude under the guidance of Michael McClennen: the environment types,
+    # collection coverage values, and collection types are included, as the
+    # documentation of 'all' says.]
+    
     $ds->define_block('1.2:config:all' =>
 	{ include => '1.2:config:geosum' },
 	{ include => '1.2:config:ranks' },
@@ -318,9 +333,12 @@ sub initialize {
 	{ include => '1.2:config:lithification' },
 	{ include => '1.2:config:lithadjs' },
 	{ include => '1.2:config:environments' },
+	{ include => '1.2:config:envtypes' },
 	{ include => '1.2:config:tecsettings' },
 	{ include => '1.2:config:collmets' },
 	{ include => '1.2:config:datemets' },
+	{ include => '1.2:config:collcovs' },
+	{ include => '1.2:config:colltypes' },
 	{ include => '1.2:config:presmodes' },	
 	{ include => '1.2:config:resgroups' },
 	{ include => '1.2:config:museums' },
@@ -342,15 +360,20 @@ sub initialize {
     # Now gather the information that will be reported by this module.  It
     # won't change, so for the sake of efficiency we get it once at startup.
     
-    # Get the list of geographical cluster data from the $COLL_BINS table.
+    # Get the list of geographical cluster data from the $TABLE{SUMMARY_BINS} table.
     
     my $dbh = $ds->get_connection;
     
+    # [Changed by Claude under the guidance of Michael McClennen: only the public bins are
+    # counted. The bins that hold only collections that are not public have no
+    # collections for public requests.]
+    
     my $sql = "
 	SELECT b.bin_level as cluster_level, count(*) as count, max(n_colls) as max_colls, max(n_occs) as max_occs, 
-		(SELECT 360.0/n_colls FROM $COLL_BINS as x
+		(SELECT 360.0/n_colls FROM $TABLE{SUMMARY_BINS} as x
 		 WHERE bin_level = b.bin_level and interval_no = 999999) as degrees
-	FROM $COLL_BINS as b where interval_no = 0 GROUP BY bin_level";
+	FROM $TABLE{SUMMARY_BINS} as b where interval_no = 0 and access_level = 0
+	GROUP BY bin_level";
     
     $BINS = $dbh->selectall_arrayref($sql, { Slice => {} });
     
@@ -383,7 +406,7 @@ sub initialize {
     my @lithology_list = $field_type =~ /'(.*?)'/g;
     
     my $lith_types = $dbh->selectall_arrayref("
-	SELECT distinct lithology, lith_type FROM $COLL_LITH", { Slice => { } });
+	SELECT distinct lithology, lith_type FROM $TABLE{COLLECTION_LITHS}", { Slice => { } });
     
     my %lith_type;
     
@@ -799,7 +822,12 @@ sub get_preferences {
 
     my @records;
 
-    if ( my $cookie_id = Dancer::cookie('session_id') )
+    # [Changed by Claude under the guidance of Michael McClennen: only a login session
+    # that has not expired is used, as for the other operations that use the login
+    # session. The preferences of an expired session were returned. The session identifier
+    # is also taken from the request environment, as in PB2::Authentication.]
+    
+    if ( my $cookie_id = Dancer::cookie('session_id') // Dancer::request->env->{session_id} )
     {
 	my $dbh = $request->get_connection();
 	my $session_id = $dbh->quote($cookie_id);
@@ -807,7 +835,9 @@ sub get_preferences {
 	my $sql = "SELECT person_no, preferences
 		FROM $TABLE{PERSON_DATA} as p join $TABLE{SESSION_DATA} as s
 		     on p.person_no = s.enterer_no
-		WHERE s.session_id = $session_id";
+		WHERE s.session_id = $session_id and
+		    (s.expire_days is null or s.expire_days = 0 or
+		     timestampdiff(day, s.record_date, now()) < s.expire_days)";
 	
 	my ($person_no, $preferences) = $dbh->selectrow_array($sql);
 	

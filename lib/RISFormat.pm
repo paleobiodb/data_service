@@ -109,10 +109,17 @@ sub emit_header {
 	$output .= $class->emit_line('TY', 'GEN');
 	$output .= $class->emit_line('TI', 'Record Counts');
 	$output .= $class->emit_line('AB', 'This entry gives the number of records found.');
-	$output .= $class->emit_line('KW', "Records Found = ", $counts->{found});
-	$output .= $class->emit_line('KW', "Records Returned = ", $counts->{returned});
-	$output .= $class->generate-line('KW', "Starting Index = ", $counts->{offset})
+	
+	# [Changed by Claude under the guidance of Michael McClennen: the starting index
+	# is emitted by emit_line. The misspelled method name gave a 500 response whenever
+	# 'offset' was given with 'rowcount'. The entry ends with 'ER', as every entry
+	# must. The space before each value was doubled.]
+	
+	$output .= $class->emit_line('KW', "Records Found =", $counts->{found});
+	$output .= $class->emit_line('KW', "Records Returned =", $counts->{returned});
+	$output .= $class->emit_line('KW', "Starting Index =", $counts->{offset})
 	    if defined $counts->{offset} && $counts->{offset} > 0;
+	$output .= $class->emit_line('ER');
     }
     
     return $output;

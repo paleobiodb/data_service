@@ -14,9 +14,12 @@ package PB2::SpecimenData;
 
 use HTTP::Validate qw(:validators);
 
-use TableDefs qw(%TABLE $COLL_BINS
-		 $BIN_LOC $COUNTRY_MAP $PALEOCOORDS $GEOPLATES $COLL_STRATA $SPECELT_MAP $COLL_LITH
-		 $SCALE_MAP $INTERVAL_MAP $INTERVAL_BUFFER $DIV_GLOBAL $DIV_MATRIX);
+# [Changed by Claude under the guidance of Michael McClennen: the queries name every table
+# through %TABLE, rather than directly or through constants such as $COLL_MATRIX, which
+# in test mode named the real tables instead of the test tables. The constants are no
+# longer imported.]
+
+use TableDefs qw(%TABLE);
 
 use Taxonomy;
 use ExternalIdent qw(generate_identifier %IDP VALID_IDENTIFIER);
@@ -962,6 +965,9 @@ sub get_specimen {
     my ($join_list) = $request->generateJoinList('c', $request->tables_hash);
     
     # Generate the main query.
+    # [Changed by Claude under the guidance of Michael McClennen: access is decided only
+    # by the access filter, below. The query also required a public collection, so that a
+    # specimen that is not public got a 404 response even with a login that can see it.]
     
     $request->{main_sql} = "
 	SELECT $fields, if($access_filter, 1, 0) as access_ok
@@ -970,7 +976,7 @@ sub get_specimen {
 		LEFT JOIN $TABLE{COLLECTION_MATRIX} as c on c.collection_no = o.collection_no
 		LEFT JOIN $TABLE{AUTHORITY_DATA} as a on a.taxon_no = ss.taxon_no
 		$join_list
-        WHERE ss.specimen_no = $id and (c.access_level = 0 or o.occurrence_no is null)
+        WHERE ss.specimen_no = $id
 	GROUP BY ss.specimen_no";
     
     print STDERR "$request->{main_sql}\n\n" if $request->debug;
@@ -1015,7 +1021,13 @@ sub list_specimens {
     push @filters, $request->generate_spec_filters($tables);
     push @filters, $request->generate_ref_filters($tables);
     push @filters, $request->generate_refno_filter('ss');
-    push @filters, $request->generate_common_filters( { specs => 'ss', occs => 'o', bare => 'ss' } );
+    
+    # [Changed by Claude under the guidance of Michael McClennen: the prefix 'refs' is
+    # included, for specs/byref, and the tables hash is passed so that the reference table
+    # is joined. A parameter such as 'refs_created_after' got a 500 response.]
+    
+    push @filters, $request->generate_common_filters( { specs => 'ss', occs => 'o', refs => 'r',
+							bare => 'ss' }, $tables );
     
     if ( my @ids = $request->clean_param_list('spec_id') )
     {
@@ -1113,8 +1125,11 @@ sub list_specimens {
     $fields .= $access_fields if $access_fields;
     
     # Determine the order in which the results should be returned.
+    # [Changed by Claude under the guidance of Michael McClennen: the alias of the table
+    # of accepted taxa is 'tv'. It was 'ts', which no query defines, so that
+    # 'order=hierarchy' or 'reso' got a 500 response whenever that table was joined.]
     
-    my $tt = $tables->{tv} ? 'ts' : 't';
+    my $tt = $tables->{tv} ? 'tv' : 't';
     
     my $order_clause = $request->PB2::CollectionData::generate_order_clause($tables, { at => 'c', bt => 'ss', tt => $tt });
     
@@ -1199,8 +1214,12 @@ sub list_specimens_associated {
     # in order to select the proper result set.  We have to include table 'o'
     # so that the proper identification filter (idtype) is added to the query
     # by generateOccFilters.
+    # [Changed by Claude under the guidance of Michael McClennen: generateOccFilters is
+    # called with table 'ss', so 'ss' must be included too. Without it, the default
+    # 'idtype=latest' was not applied, and the references of every identification of
+    # each specimen were returned.]
     
-    my $inner_tables = { o => 1 };
+    my $inner_tables = { o => 1, ss => 1 };
     
     my @filters = $request->generateMainFilters('list', 'c', $inner_tables);
     push @filters, $request->generate_common_filters( { specs => 'ss', occs => 'o', refs => 'ignore' } );
@@ -1230,6 +1249,26 @@ sub list_specimens_associated {
     
     push @filters, "(ss.occurrence_no = 0 or $access_filter)";
     
+    # The parameter 'depth' needs base taxa, which are selected with their subtrees. If
+    # the query is done here rather than by Taxonomy.pm, it selects the specimens whose
+    # taxa are at most that many levels below a base taxon, as Taxonomy.pm does.
+    # [Added by Claude under the guidance of Michael McClennen]
+    
+    my $has_base = ref $request->{my_base_taxa} eq 'ARRAY' && @{$request->{my_base_taxa}};
+    my $depth = $request->clean_param('depth');
+    
+    die $request->exception(400, "If you specify 'depth', you must also specify " .
+			    "'base_name' or 'base_id'")
+	if $depth && ! $has_base;
+    
+    if ( $depth && ! $use_taxonomy )
+    {
+	my $taxonomy = Taxonomy->new($dbh, 'taxon_trees');
+	
+	push @filters, $taxonomy->depth_filter($request->{my_base_taxa}, { depth => $depth });
+	$inner_tables->{t} = 1;
+    }
+    
     my $filter_string = join(' and ', @filters);
     
     # If we do want taxonomy references, we must constuct a temporary table of
@@ -1243,22 +1282,35 @@ sub list_specimens_associated {
 	$request->strict_check;
 	$request->extid_check;
 	
+	# The table can hold more than one identification of each specimen, for the
+	# parameter 'idtype'. [Changed by Claude under the guidance of Michael McClennen:
+	# the key was specimen_no alone, so with 'idtype=all' or 'reid' only one
+	# arbitrary identification of each specimen was kept, and the taxa of the
+	# others were lost.]
+	
 	$dbh->do("DROP TABLE IF EXISTS spec_list");
 	$dbh->do("CREATE TEMPORARY TABLE spec_list (
-			specimen_no int unsigned not null primary key,
+			specimen_no int unsigned not null,
 			occurrence_no int unsigned not null,
 			taxon_no int unsigned not null,
-			orig_no int unsigned not null ) engine=memory");
+			orig_no int unsigned not null,
+			primary key using btree (specimen_no, taxon_no) ) engine=memory");
 	
 	$PBData::DROP_TABLE = 'spec_list';
 	
 	my $inner_join_list = $request->generateJoinList('c', $inner_tables);
 	
+	# The tables are joined as in the queries below that do not use Taxonomy.pm.
+	# [Changed by Claude under the guidance of Michael McClennen: the occurrence
+	# matrix was joined after the specimen table, so 'using (occurrence_no)' was
+	# ambiguous and every request got a 500 response. It was also an inner join,
+	# which would have left out the specimens that have no occurrence.]
+	
 	$sql = "INSERT IGNORE INTO spec_list
 		SELECT ss.specimen_no, ss.occurrence_no, ss.taxon_no, ss.orig_no FROM $TABLE{SPECIMEN_MATRIX} as ss
+			LEFT JOIN $TABLE{OCCURRENCE_MATRIX} as o using (occurrence_no)
 			JOIN $TABLE{SPECIMEN_DATA} as sp using (specimen_no)
-			JOIN $TABLE{OCCURRENCE_MATRIX} as o using (occurrence_no)
-			JOIN $TABLE{COLLECTION_MATRIX} as c using (collection_no)
+			LEFT JOIN $TABLE{COLLECTION_MATRIX} as c using (collection_no)
 			LEFT JOIN $TABLE{AUTHORITY_DATA} as a on a.taxon_no = ss.taxon_no
 			$inner_join_list
 		WHERE $filter_string";
@@ -1273,7 +1325,14 @@ sub list_specimens_associated {
 	# This routine will only take into account parameters relevant to
 	# selecting taxa.
 	
-	my $options = PB2::TaxonData::generate_query_options($request, $record_type);
+	# The base taxa, if any, are selected with their subtrees. So 'depth' is accepted
+	# when they are given, as for 'rel=all_children'.
+	# [Changed by Claude under the guidance of Michael McClennen: no relationship was
+	# passed, so 'depth' was always rejected.]
+	
+	my $rel = $has_base ? 'all_children' : undef;
+	
+	my $options = PB2::TaxonData::generate_query_options($request, $record_type, $rel);
 	
 	# We need to remove the options 'min_ma' and 'max_ma' if they were
 	# specified, because these overlap with the parameters of the same name
@@ -1369,7 +1428,10 @@ sub list_specimens_associated {
 		collection_no int unsigned null,
 		UNIQUE KEY (reference_no, ref_type, occurrence_no, specimen_no, collection_no)) engine=memory");
 	
-	$PBdata::DROP_TABLE = 'ref_collect';
+	# [Changed by Claude under the guidance of Michael McClennen: the package is
+	# 'PBData'. It was 'PBdata', so the table was not dropped after the request.]
+	
+	$PBData::DROP_TABLE = 'ref_collect';
 	
 	if ( $select{specs} )
 	{
@@ -1425,7 +1487,7 @@ sub list_specimens_associated {
 			count(distinct specimen_no) as n_refspecs,
 			count(distinct collection_no) as n_refcolls
 		FROM ref_collect as base
-			LEFT JOIN refs as r using (reference_no)
+			LEFT JOIN $TABLE{REFERENCE_DATA} as r using (reference_no)
 			$outer_join_list
 		WHERE $ref_filter_string
 		GROUP BY base.reference_no ORDER BY $order $limit";
@@ -1486,12 +1548,14 @@ sub list_measurements {
 	    unless $request->clean_param('all_records');
     }
     
-    # Until we provide for authenticated data service access, we had better
-    # restrict results to publicly accessible records.  But if no occurrence
-    # number was given for this specimen, we must assume it is public since
-    # access levels are only specified for collections (and thus occurrences).
+    # A specimen with no occurrence is public, since access levels are only specified for
+    # collections. [Changed by Claude under the guidance of Michael McClennen: the access
+    # filter is the one specs/list uses, so that a logged-in request with 'private' gets
+    # the same specimens. Only public ones were returned.]
     
-    push @filters, "(c.access_level = 0 or o.occurrence_no is null)";
+    my ($access_filter) = $request->generateAccessFilter('cc', $tables);
+    
+    push @filters, "(ss.occurrence_no = 0 or $access_filter)";
     
     my $filter_string = join(' and ', @filters);
     
@@ -1549,8 +1613,10 @@ sub list_measurements {
 	$request->{my_plate_model};
     
     # Determine the order in which the results should be returned.
+    # [Changed by Claude under the guidance of Michael McClennen: the alias is 'tv', as
+    # in list_specimens.]
     
-    my $tt = $tables->{tv} ? 'ts' : 't';
+    my $tt = $tables->{tv} ? 'tv' : 't';
     
     my $order_clause = $request->PB2::CollectionData::generate_order_clause($tables, { at => 'c', bt => 'ss', tt => $tt });
     
@@ -1670,7 +1736,7 @@ sub list_measurements {
     
 #     $request->{main_sql} = "
 # 	SELECT $calc $fields
-# 	FROM $TABLE{SPECELT_DATA} as elt left join taxon_trees as t using (orig_no)
+# 	FROM $TABLE{SPECELT_DATA} as elt left join $TABLE{TAXON_TREES} as t using (orig_no)
 # 	WHERE $filter_string $limit";
     
 #     print STDERR "$request->{main_sql}\n\n" if $request->debug;
@@ -1743,49 +1809,49 @@ sub generateJoinList {
 	if $tables->{cc};
     $join_list .= "LEFT JOIN $TABLE{OCCURRENCE_DATA} as oc on o.occurrence_no = oc.occurrence_no\n"
 	if $tables->{oc};
-    $join_list .= "LEFT JOIN coll_strata as cs on cs.collection_no = c.collection_no\n"
+    $join_list .= "LEFT JOIN $TABLE{COLLECTION_STRATA} as cs on cs.collection_no = c.collection_no\n"
 	if $tables->{cs};
     
-    $join_list .= "LEFT JOIN taxon_trees as t on t.orig_no = ss.orig_no\n"
+    $join_list .= "LEFT JOIN $TABLE{TAXON_TREES} as t on t.orig_no = ss.orig_no\n"
 	if $tables->{t};
     
-    $join_list .= "LEFT JOIN taxon_trees as tv on tv.orig_no = t.accepted_no\n"
+    $join_list .= "LEFT JOIN $TABLE{TAXON_TREES} as tv on tv.orig_no = t.accepted_no\n"
 	if $tables->{tv} || $tables->{e};
-    $join_list .= "LEFT JOIN taxon_lower as pl on pl.orig_no = $t.orig_no\n"
+    $join_list .= "LEFT JOIN $TABLE{TAXON_LOWER} as pl on pl.orig_no = $t.orig_no\n"
 	if $tables->{pl};
-    $join_list .= "LEFT JOIN taxon_ints as ph on ph.ints_no = $t.ints_no\n"
+    $join_list .= "LEFT JOIN $TABLE{TAXON_INTS} as ph on ph.ints_no = $t.ints_no\n"
 	if $tables->{ph};
-    $join_list .= "LEFT JOIN taxon_attrs as v on v.orig_no = $t.orig_no\n"
+    $join_list .= "LEFT JOIN $TABLE{TAXON_ATTRS} as v on v.orig_no = $t.orig_no\n"
 	if $tables->{v};
-    $join_list .= "LEFT JOIN taxon_names as nm on nm.taxon_no = ss.taxon_no\n"
+    $join_list .= "LEFT JOIN $TABLE{TAXON_NAMES} as nm on nm.taxon_no = ss.taxon_no\n"
 	if $tables->{nm};
-    $join_list .= "LEFT JOIN taxon_names as ns on ns.taxon_no = t.spelling_no\n"
+    $join_list .= "LEFT JOIN $TABLE{TAXON_NAMES} as ns on ns.taxon_no = t.spelling_no\n"
 	if $tables->{nm} && $tables->{t};
 
-    $join_list .= "LEFT JOIN refs as r on r.reference_no = ss.reference_no\n" 
+    $join_list .= "LEFT JOIN $TABLE{REFERENCE_DATA} as r on r.reference_no = ss.reference_no\n" 
 	if $tables->{r};
-    $join_list .= "LEFT JOIN person as ppa on ppa.person_no = c.authorizer_no\n"
+    $join_list .= "LEFT JOIN $TABLE{PERSON_DATA} as ppa on ppa.person_no = c.authorizer_no\n"
 	if $tables->{ppa};
-    $join_list .= "LEFT JOIN person as ppe on ppe.person_no = c.enterer_no\n"
+    $join_list .= "LEFT JOIN $TABLE{PERSON_DATA} as ppe on ppe.person_no = c.enterer_no\n"
 	if $tables->{ppe};
-    $join_list .= "LEFT JOIN person as ppm on ppm.person_no = c.modifier_no\n"
+    $join_list .= "LEFT JOIN $TABLE{PERSON_DATA} as ppm on ppm.person_no = c.modifier_no\n"
 	if $tables->{ppm};
-    $join_list .= "LEFT JOIN $INTERVAL_MAP as im on im.early_age = $mt.early_age and im.late_age = $mt.late_age and scale_no = 1\n"
+    $join_list .= "LEFT JOIN $TABLE{INTERVAL_MAP} as im on im.early_age = $mt.early_age and im.late_age = $mt.late_age and scale_no = 1\n"
 	if $tables->{im};
     
     $join_list .= "LEFT JOIN $TABLE{INTERVAL_DATA} as ei on ei.interval_no = c.early_int_no\n"
 	if $tables->{ei};
     $join_list .= "LEFT JOIN $TABLE{INTERVAL_DATA} as li on li.interval_no = c.late_int_no\n"
 	if $tables->{li};
-    $join_list .= "LEFT JOIN $COUNTRY_MAP as ccmap on ccmap.cc = c.cc"
+    $join_list .= "LEFT JOIN $TABLE{COUNTRY_MAP} as ccmap on ccmap.cc = c.cc"
 	if $tables->{ccmap};
     
-    $join_list .= "\t\tLEFT JOIN taxon_ecotaph as e on e.orig_no = tv.orig_no\n"
+    $join_list .= "\t\tLEFT JOIN $TABLE{TAXON_ECOTAPH} as e on e.orig_no = tv.orig_no\n"
 	if $tables->{e};
-    $join_list .= "\t\tLEFT JOIN taxon_etbasis as etb on etb.orig_no = tv.orig_no\n"
+    $join_list .= "\t\tLEFT JOIN $TABLE{TAXON_ETBASIS} as etb on etb.orig_no = tv.orig_no\n"
 	if $tables->{etb};
     
-    $join_list .= "LEFT JOIN $COLL_LITH as cl on cl.collection_no = c.collection_no\n"
+    $join_list .= "LEFT JOIN $TABLE{COLLECTION_LITHS} as cl on cl.collection_no = c.collection_no\n"
 	if $tables->{cl};
     
     $join_list .= "LEFT JOIN $TABLE{COLLECTION_UNITS} as msu on msu.collection_no = c.collection_no\n"
@@ -1839,7 +1905,7 @@ sub list_elements {
 	($taxon) = $taxonomy->list_taxa_simple($taxon_no, { fields => 'SEARCH' });
 	
 	    # $dbh->selectrow_array("
-	    # 	SELECT t.lft FROM taxon_trees as t
+	    # 	SELECT t.lft FROM $TABLE{TAXON_TREES} as t
 	    # 	WHERE t.orig_no = $id");
 	
 	die $request->exception(404, "Not found") unless $taxon;
@@ -1856,9 +1922,18 @@ sub list_elements {
 	push @filters, "$taxon->{lft} between m.lft and m.rgt";
     }
     
+    # [Changed by Claude under the guidance of Michael McClennen: an expression that is
+    # not valid gets a 400 response. It got a 500 response.]
+    
     if ( my $name_re = $request->clean_param('name_re') )
     {
 	my $quoted = $dbh->quote($name_re);
+	
+	eval { local $dbh->{PrintError} = 0; local $dbh->{RaiseError} = 1;
+	       $dbh->selectrow_array("SELECT '' rlike $quoted") };
+	
+	die $request->exception(400, "Bad value for 'name_re': not a valid regular expression")
+	    if $@;
 
 	push @filters, "(e.element_name rlike $quoted or e.alternate_names rlike $quoted)";
     }
@@ -1876,7 +1951,7 @@ sub list_elements {
     if ( $taxon )
     {
 	push @filters, "m.specelt_no not in (SELECT specelt_no 
-		FROM $SPECELT_MAP as exc WHERE exc.exclude and $taxon->{lft} between exc.lft and exc.rgt)"
+		FROM $TABLE{SPECELT_MAP} as exc WHERE exc.exclude and $taxon->{lft} between exc.lft and exc.rgt)"
     }
     
     my $filter_string = join(' and ', @filters);
@@ -1941,32 +2016,17 @@ sub list_elements {
     print STDERR "$request->{main_sql}\n\n" if $request->debug;
     
     # Then prepare and execute the main query.
+    # [Changed by Claude under the guidance of Michael McClennen: the result is returned
+    # through the statement handle. It was fetched and filtered again for exclusions,
+    # which the query has already left out, and returning the list made 'rowcount'
+    # report only the number of records returned.]
     
-    my ($unfiltered) = $dbh->selectall_arrayref($request->{main_sql}, { Slice => { } });
+    $request->{main_sth} = $dbh->prepare($request->{main_sql});
+    $request->{main_sth}->execute();
     
     # If we were asked to get the count, then do so
     
     $request->sql_count_rows;
-    
-    # If there are no results, just return.
-    
-    return unless ref $unfiltered eq 'ARRAY' && @$unfiltered;
-    
-    # Otherwise go through the result set and remove all exclusions.
-    
-    my (@results, %exclude);
-    
-    foreach my $r ( @$unfiltered )
-    {
-	$exclude{$r->{specelt_no}} = 1 if $r->{exclude};
-    }
-    
-    foreach my $r ( @$unfiltered )
-    {
-	push @results, $r unless $exclude{$r->{specelt_no}} && ! $ignore_exclude;
-    }
-    
-    return $request->list_result(\@results);
 }
 
 
