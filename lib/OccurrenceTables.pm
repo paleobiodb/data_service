@@ -555,6 +555,28 @@ sub buildReferenceSummaryTable {
     
     logMessage(2, "      $count references without occurrences");
     
+    # [Added by Claude under the guidance of Michael McClennen: the counts of taxa,
+    # classification opinions, and opinions are computed by the taxonomy build, which
+    # updates this table. They are copied from the table being replaced, so that they are
+    # not reset to zero until the next taxonomy build when this build is run alone.]
+    
+    my ($db_name, $table_name) = $TABLE{OCC_REF_SUMMARY} =~ / ^ (?: (\w+) [.] )? (\w+) $ /x;
+    my $from = $db_name ? "FROM `$db_name` " : "";
+    
+    my ($old_table) = $dbh->selectrow_array("SHOW TABLES ${from}LIKE '$table_name'");
+    
+    if ( $old_table )
+    {
+	$sql = "	UPDATE $REF_SUMMARY_WORK as rs join $TABLE{OCC_REF_SUMMARY} as old
+			using (reference_no)
+		SET rs.n_taxa = old.n_taxa, rs.n_class = old.n_class,
+		    rs.n_opinions = old.n_opinions";
+	
+	$count = $dbh->do($sql);
+	
+	logMessage(2, "      copied the taxonomic counts of $count references");
+    }
+    
     # Count primary references from collections.
     
     logMessage(2, "    counting primary references...");

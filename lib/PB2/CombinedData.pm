@@ -124,8 +124,11 @@ sub initialize {
 	    "fossil collections",
 	{ value => 'cou' },
 	    "countries and ocean basins",
+	# [Changed by Claude under the guidance of Michael McClennen: the text says that
+	# the name must end with a year, without which no references are found.]
 	{ value => 'ref' },
-	    "bibliographic references",
+	    "bibliographic references; the name must be an author's name followed by a year,",
+	    "as in C<Foote 1996>",
 	{ value => 'rgp' },
 	    "contributor research groups",
 	{ value => 'nav' },
@@ -143,10 +146,16 @@ sub initialize {
 	    "and for taxa may include both a genus",
 	    "(possibly abbreviated) and a species.  Examples:\n    t. rex, tyra, rex", 
 	{ optional => 'type', valid => '1.2:combined:auto_types', list => ',', bad_value => 'none' },
+	# [Changed by Claude under the guidance of Michael McClennen: the text describes
+	# how the records are returned. The limit applies to each type, and the types are
+	# returned in a fixed order; the text said the limit was shared among the types,
+	# in the order given.]
 	    "One or more record types from the following list. Matching records",
-	    "from each of the specified types will be returned, up to the specified",
-	    "limit, in the order specified. To the extent possible, an equal number of records from each type",
-	    "will be returned. If this parameter is not specified, it will default to C<B<int, str, prs, txn>>.",
+	    "from each of the specified types will be returned, up to the value of the",
+	    "special parameter B<C<limit>> for each type (10 by default). The records are",
+	    "grouped by type, in the order intervals, taxa, strata, people, collections,",
+	    "references, countries, research groups.",
+	    "If this parameter is not specified, it will default to C<B<int, str, prs, txn>>.",
 	{ optional => 'interval', valid => ANY_VALUE },
 	    "If the list of types to be returned includes collections, you can provide the name",
 	    "or identifier of a geological time interval. In this case, only collections",
@@ -180,17 +189,22 @@ sub initialize {
 	{ param => 'ref_id', valid => VALID_IDENTIFIER('REF'), list => ',',
 	  bad_value => '-1' },
 	    "You must specify one or more reference identifier, as a comma-separated list.",
+	# [Changed by Claude under the guidance of Michael McClennen: the text says that
+	# all of the types are returned by default, as they are, and how the records are
+	# ordered and limited. It described a parameter 'order', which does not exist.]
 	{ param => 'type', valid => '1.2:combined:associated_types', list => ',',
 	  bad_value => '_' },
-	    "You must specify one or more types of records to return.",
+	    "One or more types of records to return. If not specified, records of all types",
+	    "are returned.",
 	{ optional => 'SPECIAL(show)', valid => '1.2:combined:auto_optional', list => ','},
 	    "This parameter is used to select additional information to be returned",
 	    "along with each record.  Its value should be",
 	    "one or more of the following, separated by commas:",
 	{ allow => '1.2:special_params' },
 	"^You can also use any of the L<special parameters|node:special> with this request.",
-	">If the parameter B<C<order>> is not specified, the results are sorted alphabetically by",
-	"the name of the primary author.");
+	">The records are grouped by reference, in the order of the reference identifiers,",
+	"and for each reference by type: taxa, opinions, collections. The special parameter",
+	"B<C<limit>> limits the number of records of each type for each reference.");
     
     $ds->define_block('1.2:combined:associated' =>
 	{ output => 'record_id', com_name => 'oid' },
@@ -333,7 +347,17 @@ sub auto_complete {
     
     # Get the limit, if any. Do other necessary parameter checks.
     
+    # [Changed by Claude under the guidance of Michael McClennen: the limit applies to
+    # each type, so the limit on the overall result is removed. It was applied to the
+    # combined list as well, so that with a limit of 3 only the first type or two were
+    # returned. The value 'all' is given to the queries as a number; it got a 500
+    # response.]
+    
     my $total_limit = $request->clean_param('limit') || 10;
+    $total_limit = 1000 if $total_limit eq 'all';
+    
+    $request->result_limit('all');
+    
     my $interval = $request->clean_param('interval');
     
     $name =~ s/^\s+//;
@@ -475,7 +499,10 @@ sub auto_complete_rgp {
     
     my @results;
     
-    foreach my $k ( keys %RESEARCH_GROUP_NAME )
+    # [Changed by Claude under the guidance of Michael McClennen: the groups are listed in
+    # alphabetical order. They were listed in the order of a hash, which varies.]
+    
+    foreach my $k ( sort keys %RESEARCH_GROUP_NAME )
     {
 	if ( substr($k, 0, $len) eq $search )
 	{
@@ -532,7 +559,11 @@ sub auto_complete_cou {
     {
 	if ( substr($k, 0, $len) eq $search )
 	{
-	    push @results, { record_id => 'cou', name => $CC_NAME{$k}, cc_list => $CC_CODE{$k} };
+	    # [Changed by Claude under the guidance of Michael McClennen: the record type
+	    # is given, as for the other types.]
+	    
+	    push @results, { record_id => 'cou', record_type => 'cou', name => $CC_NAME{$k},
+			     cc_list => $CC_CODE{$k} };
 	}
     }
     
@@ -587,7 +618,12 @@ sub list_associated {
     
     my @reference_nos = $request->clean_param_list('ref_id');
     
-    if ( $reference_nos[0] eq '-1' )
+    # [Changed by Claude under the guidance of Michael McClennen: a request without a
+    # reference identifier gets a 400 response, as documented. The empty list of
+    # references was put into the queries as '', which matched the secondary references
+    # whose identifier is 0, so that collections were returned.]
+    
+    if ( ! @reference_nos || $reference_nos[0] eq '-1' )
     {
 	die $request->exception(400, "You must specify at least one valid reference identifier");
     }
@@ -635,8 +671,15 @@ sub list_associated {
 	    {
 		my $refno = $r->{reference_no};
 		
-		$r->{record_id} = $r->{orig_no} || $r->{taxon_no};
-		$r->{record_type} = $r->{orig_no} && $r->{taxon_no} eq $r->{orig_no} ? 'txn' : 'var';
+		# [Changed by Claude under the guidance of Michael McClennen: a variant
+		# name is identified by its own identifier. It was given the identifier of
+		# the original name, with the type 'var'. The field 'taxon_no' is given
+		# only if it differs from the record identifier, as documented.]
+		
+		$r->{record_type} = $r->{orig_no} && $r->{taxon_no} ne $r->{orig_no} ? 'var' : 'txn';
+		$r->{record_id} = $r->{record_type} eq 'var' ? $r->{taxon_no}
+		    : $r->{orig_no} || $r->{taxon_no};
+		delete $r->{taxon_no} if $r->{taxon_no} && $r->{taxon_no} eq $r->{record_id};
 		$r->{ref_type} = 'A';
 		$request->generate_extids($r) if $generate_extids;
 		
@@ -740,6 +783,11 @@ sub generate_extids {
     
     $r->{reference_no} = generate_identifier('REF', $r->{reference_no});
     
+    # [Added by Claude under the guidance of Michael McClennen: the taxon identifier,
+    # which was given as a number.]
+    
+    $r->{taxon_no} = generate_identifier('VAR', $r->{taxon_no}) if $r->{taxon_no};
+    
     # Then check other possible fields.
     
     if ( $id_type eq 'OPN' )
@@ -778,32 +826,33 @@ sub list_uploads {
 
     my $filter_string = join(' and ', @filters);
     
+    # [Changed by Claude under the guidance of Michael McClennen: a table without a column
+    # 'upload' is skipped. The table of stratigraphic names has none, so that every
+    # request got a 500 response. The latest date of each upload is found by the same
+    # query as the upload names, rather than by a separate query for each name.]
+    
     foreach my $type ( qw( occs reids colls specs strata taxa opinions refs ) )
     {
 	my $table_spec = $upload_table{$type};
 	my $table_name = $TABLE{$table_spec};
 	
+	my ($has_upload) = $dbh->selectrow_array("SHOW COLUMNS FROM $table_name LIKE 'upload'");
+	
+	next unless $has_upload;
+	
 	my $sql = <<~END_SQL;
-	    SELECT DISTINCT `upload` FROM `$table_name`
+	    SELECT `upload`, max(`created`) FROM $table_name
 	    WHERE $filter_string
+	    GROUP BY `upload`
 	    END_SQL
 	
 	print STDERR encode_utf8 "$sql\n\n" if $request->debug;
 	
-	my $sql_result = $dbh->selectcol_arrayref($sql);
+	my $sql_result = $dbh->selectall_arrayref($sql);
 	
-	foreach my $n ( @$sql_result )
+	foreach my $row ( @$sql_result )
 	{
-	    my $qn = $dbh->quote($n);
-	    
-	    $sql = <<~END_SQL;
-		SELECT max(`created`) FROM `$table_name`
-		WHERE upload = $qn
-		END_SQL
-	    
-	    print STDERR encode_utf8 "$sql\n\n" if $request->debug;
-	    
-	    my ($max) = $dbh->selectrow_array($sql);
+	    my ($n, $max) = @$row;
 	    
 	    if ( $max )
 	    {
@@ -812,7 +861,10 @@ sub list_uploads {
 	}
     }
     
-    foreach my $k ( keys %result )
+    # [Changed by Claude under the guidance of Michael McClennen: the uploads are listed
+    # in order of name. They were listed in the order of a hash, which varies.]
+    
+    foreach my $k ( sort keys %result )
     {
 	$result{$k}{name} = $k;
 	push @result, $result{$k};

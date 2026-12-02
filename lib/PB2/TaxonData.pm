@@ -1886,6 +1886,11 @@ sub initialize {
 	  alias => 'opinion_id' },
 	    "Selects the opinions corresponding to the specified identifier(s).",
 	    "You may provide more than one, separated by commas.",
+	# [Added by Claude under the guidance of Michael McClennen: the selection of
+	# opinions by the reference from which they were entered.]
+	{ param => 'ref_id', valid => VALID_IDENTIFIER('REF'), list => ',', bad_value => '-1' },
+	    "Selects the opinions entered from the specified reference(s), indicated by",
+	    "reference identifier. You may provide more than one, separated by commas.",
 	{ param => 'all_records', valid => FLAG_VALUE },
 	    "Selects all opinions entered in the database.  This parameter does not",
 	    "need a value.  Be careful when using this parameter, since the result",
