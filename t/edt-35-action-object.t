@@ -365,15 +365,22 @@ subtest 'transaction attributes' => sub {
     is( $edt->get_attr_2key('no_such_attr', 'x', 'y'), undef, "get_attr_2key of a missing attribute" );
     is_deeply( [ $edt->get_attr_keys('no_such_attr') ], [ ], "get_attr_keys of a missing attribute" );
     is_deeply( [ $edt->get_attr_hash('no_such_attr') ], [ ], "get_attr_hash of a missing attribute" );
+
+    $edt->set_attr_key('color', 'x', 1);
     
-    ok_exception( sub { $edt->set_attr_key('color', 'x', 1) }, qr/is not a hash/,
-		  "set_attr_key on an attribute that is not a hash" );
-    ok_exception( sub { $edt->set_attr_2key('color', 'x', 'y', 1) }, qr/is not a hash/,
-		  "set_attr_2key on an attribute that is not a hash" );
-    ok_exception( sub { $edt->get_attr_keys('color') }, qr/is not a hash/,
+    is_deeply( { $edt->get_attr_hash('color') }, { x => 1 }, "set_attr_key hash after scalar" );
+    
+    $edt->set_attr_2key('color', 'x', 'y', 1);
+    
+    is_deeply( { $edt->get_attr_hash('color') }, { x => { y => 1 } },
+	       "set_attr_2key after set_attr_key hash" );
+    
+    $edt->set_attr('position', 'top');
+    
+    ok_exception( sub { $edt->get_attr_keys('position') }, qr/is not a hash/,
 		  "get_attr_keys on an attribute that is not a hash" );
-    ok_exception( sub { $edt->delete_attr_key('color', 'x') }, qr/is not a hash/,
+    ok_exception( sub { $edt->delete_attr_key('position', 'x') }, qr/is not a hash/,
 		  "delete_attr_key on an attribute that is not a hash" );
-    ok_exception( sub { $edt->set_attr_2key('grid', 'a', '', 1) }, qr/two keys/,
+    ok_exception( sub { $edt->set_attr_2key('grid', 'a', undef, 1) }, qr/two keys/,
 		  "set_attr_2key requires two keys" );
 };
