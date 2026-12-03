@@ -2044,9 +2044,11 @@ sub set_attr_key {
     my ($edt, $attr, $key, $value) = @_;
     
     croak "you must specify an attribute name" unless $attr;
-    croak "you must specify a key" unless $key;
-    croak "attribute '$attr' is not a hash" if exists $edt->{attrs}{$attr} &&
-	ref $edt->{attrs}{$attr} ne 'HASH';  # [Changed by Claude under the guidance of Michael McClennen]
+    croak "you must specify a key" unless defined $key;
+    
+    # The following statement was changed by Michael McClennen.
+    $edt->{attrs}{$attr} = { } if exists $edt->{attrs}{$attr} &&
+	ref $edt->{attrs}{$attr} ne 'HASH';
     
     $edt->{attrs}{$attr}{$key} = $value;
 }
@@ -2057,9 +2059,13 @@ sub set_attr_2key {
     my ($edt, $attr, $key, $key2, $value) = @_;
     
     croak "you must specify an attribute name" unless $attr;
-    croak "you must specify two keys" unless $key && $key2;
-    croak "attribute '$attr' is not a hash" if exists $edt->{attrs}{$attr} &&
-	ref $edt->{attrs}{$attr} ne 'HASH';  # [Changed by Claude under the guidance of Michael McClennen]
+    croak "you must specify two keys" unless defined $key && defined $key2;
+    
+    # The following statement was changed by Michael McClennen.
+    $edt->{attrs}{$attr} = { } if exists $edt->{attrs}{$attr} &&
+	ref $edt->{attrs}{$attr} ne 'HASH';
+    $edt->{attrs}{$attr}{$key} = { } if exists $edt->{attrs}{$attr}{$key} &&
+	ref $edt->{attrs}{$attr}{$key} ne 'HASH';
     
     $edt->{attrs}{$attr}{$key}{$key2} = $value;
 }
