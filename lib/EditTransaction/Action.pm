@@ -1080,9 +1080,14 @@ sub set_attr_key {
     my ($action, $attr, $key, $value) = @_;
     
     croak "you must specify an attribute name" unless $attr;
-    croak "you must specify a key" unless $key;
-    croak "attribute '$attr' is not a hash" if exists $action->{attrs}{$attr} &&
-	ref $action->{attrs}{$attr} ne 'HASH';  # [Changed by Claude under the guidance of Michael McClennen]
+    croak "you must specify a key" unless defined $key;
+    
+    # [Changed by Claude under the guidance of Michael McClennen: an attribute that is not
+    # a hash is replaced by an empty one, as in EditTransaction::set_attr_key. It got an
+    # exception, which an edit reported as E_EXECUTE.]
+    
+    $action->{attrs}{$attr} = { } if exists $action->{attrs}{$attr} &&
+	ref $action->{attrs}{$attr} ne 'HASH';
     
     $action->{attrs}{$attr}{$key} = $value;
 }

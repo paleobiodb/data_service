@@ -2697,7 +2697,13 @@ sub save_action_attr {
 	}
     }
 
-    else
+    # [Changed by Claude under the guidance of Michael McClennen: an action without a
+    # value for the attribute leaves the transaction's value alone. Each occurrence
+    # without a new name set it to undef, which discarded the type localities of the
+    # occurrences before it in the same transaction and made the next set_attr_key find a
+    # value that was not a hash.]
+    
+    elsif ( defined $attr_value )
     {
 	$edt->set_attr($attr, $attr_value);
     }
