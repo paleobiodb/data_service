@@ -17,7 +17,7 @@
 use strict;
 
 use lib 't', '../lib', 'lib';
-use Test::More tests => 26;
+use Test::More tests => 27;
 
 use File::Temp qw(tempdir);
 
@@ -801,6 +801,46 @@ subtest 'type locality' => sub {
     
     ok_found_record('AUTHORITY_DATA', "taxon_no = $SPECIES_NO and type_locality is null",
 		    "the type locality was cleared");
+};
+
+
+# Several occurrences in one transaction, of which only one sets a type locality. This got
+# E_EXECUTE ("an exception occurred during execution"), because the type-locality
+# attribute was not a hash when it was set. [Added by Claude under the guidance of
+# Michael McClennen]
+
+subtest 'type locality with other occurrences' => sub {
+    
+    foreach my $order ( 'plain first', 'new species first' )
+    {
+	sql_command("UPDATE <<AUTHORITY_DATA>> SET type_locality = null
+		WHERE taxon_no in ($GENUS_NO, $SPECIES_NO)");
+	
+	my $coll = new_collection();
+	
+	ok( $coll, "$order: a collection was inserted" ) || return;
+	
+	my $edt = ok_new_edt(class => 'CollectionEdit', permission => perm('ENTERER', 'OCCURRENCE_DATA'));
+	
+	my @records = ( { collection_id => $coll, reference_id => 5, _label => 'plain',
+			  identified_name => 'Tyrannosaurus' },
+			{ collection_id => $coll, reference_id => 5, _label => 'new',
+			  identified_name => 'Tyrannosaurus n. sp. rex', _set_locality => 1 } );
+	
+	@records = reverse @records if $order eq 'new species first';
+	
+	$edt->insert_record('OCCURRENCE_DATA', $_) foreach @records;
+	
+	ok_commit("$order: both occurrences were inserted") || next;
+	
+	is( rows('AUTHORITY_DATA', 'taxon_no, coalesce(type_locality, 0)',
+		 "taxon_no in ($GENUS_NO, $SPECIES_NO)"),
+	    "$GENUS_NO,0; $SPECIES_NO,$coll",
+	    "$order: only the new species has the collection as its type locality" );
+    }
+    
+    sql_command("UPDATE <<AUTHORITY_DATA>> SET type_locality = null
+		WHERE taxon_no in ($GENUS_NO, $SPECIES_NO)");
 };
 
 

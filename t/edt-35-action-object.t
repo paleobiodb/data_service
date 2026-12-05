@@ -150,13 +150,23 @@ subtest 'attributes' => sub {
     
     ok_exception( sub { $action->set_attr('', 1) }, qr/attribute name/, "set_attr requires a name" );
     ok_exception( sub { $action->get_attr() }, qr/attribute name/, "get_attr requires a name" );
-    ok_exception( sub { $action->set_attr_key('sizes', '', 1) }, qr/specify a key/,
+    ok_exception( sub { $action->set_attr_key('sizes', undef, 1) }, qr/specify a key/,
 		  "set_attr_key requires a key" );
     ok_exception( sub { $action->get_attr_key('color', 'x') }, qr/is not a hash/,
 		  "get_attr_key on an attribute that is not a hash" );
     
-    ok_exception( sub { $action->set_attr_key('color', 'x', 1) }, qr/is not a hash/,
-		  "set_attr_key on an attribute that is not a hash" );
+    # [Changed by Claude under the guidance of Michael McClennen: set_attr_key replaces an
+    # attribute that is not a hash, as EditTransaction::set_attr_key does, rather than
+    # throwing an exception.]
+    
+    $action->set_attr_key('color', 'x', 1);
+    
+    is( $action->get_attr_key('color', 'x'), 1, "set_attr_key replaces an attribute that is not a hash" );
+    is( ref $action->get_attr('color'), 'HASH', "with a hash" );
+    
+    $action->set_attr_key('sizes', 0, 'zero');
+    
+    is( $action->get_attr_key('sizes', 0), 'zero', "set_attr_key accepts the key 0" );
 };
 
 
