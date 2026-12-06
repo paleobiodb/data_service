@@ -256,8 +256,10 @@ sub initialize {
 	    "Results are ordered by the geological member in which they were found, sorted alphabetically.",
 	{ value => 'member.asc', undocumented => 1 },
 	{ value => 'member.desc', undocumented => 1 },
+	# [Changed by Claude under the guidance of Michael McClennen: data1.1 rework. This
+	# order is not supported by the data1.2 code.]
 	{ value => 'plate' },
-	    "Results are ordered by the geological plate on which they are located, sorted numerically by identifier.",
+	    "This order is no longer supported, and is ignored with a warning.",
 	{ value => 'plate.asc', undocumented => 1 },
 	{ value => 'plate.desc', undocumented => 1 },
 	{ value => 'created' },

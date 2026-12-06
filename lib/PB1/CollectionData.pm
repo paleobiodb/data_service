@@ -170,12 +170,15 @@ sub initialize {
 	  "The identifier of the level-1 cluster in which the collection is located",
       { output => 'bin_id_2', com_name => 'lv2' },
 	  "The identifier of the level-2 cluster in which the collection is located",
+      # [Changed by Claude under the guidance of Michael McClennen: data1.1 rework. The
+      # level numbers were wrong. There are now three cluster levels, so 'lv4' and 'lv5'
+      # are always empty, and are not documented (a final "!" hides a field).]
       { output => 'bin_id_3', com_name => 'lv3' },
-	  "The identifier of the level-2 cluster in which the collection is located",
+	  "The identifier of the level-3 cluster in which the collection is located",
       { output => 'bin_id_4', com_name => 'lv4' },
-	  "The identifier of the level-2 cluster in which the collection is located",
+	  "The identifier of the level-4 cluster in which the collection is located", "!",
       { output => 'bin_id_5', com_name => 'lv5' },
-	  "The identifier of the level-3 cluster in which the collection is located");
+	  "The identifier of the level-5 cluster in which the collection is located", "!");
 
     
     $ds->define_block('1.1:colls:attr' =>
@@ -407,8 +410,10 @@ sub initialize {
 	  "The identifier of the containing level-2 cluster, if any",
       { output => 'bin_id_3', com_name => 'lv3' },
 	  "The identifier of the containing level-3 cluster, if any",
+      # [Changed by Claude under the guidance of Michael McClennen: data1.1 rework. There
+      # are now three cluster levels, so 'lv4' is always empty, and is not documented.]
       { output => 'bin_id_4', com_name => 'lv4' },
-	  "The identifier of the containing level-4 cluster, if any",
+	  "The identifier of the containing level-4 cluster, if any", "!",
       { output => 'record_type', com_name => 'typ', value => 'clu' },
 	  "The type of this object: 'clu' for a collection cluster",
       { output => 'n_colls', com_name => 'nco', data_type => 'pos' },
@@ -464,8 +469,10 @@ sub initialize {
 	    "Results are ordered by the stratigraphic member in which they were found, sorted alphabetically.",
 	{ value => 'member.asc', undocumented => 1 },
 	{ value => 'member.desc', undocumented => 1 },
+	# [Changed by Claude under the guidance of Michael McClennen: data1.1 rework. This
+	# order is not supported by the data1.2 code.]
 	{ value => 'plate' },
-	    "Results are ordered by the geological plate on which they are located, sorted numerically by identifier.",
+	    "This order is no longer supported, and is ignored with a warning.",
 	{ value => 'plate.asc', undocumented => 1 },
 	{ value => 'plate.desc', undocumented => 1 },
 	{ value => 'created' },
@@ -515,10 +522,10 @@ sub initialize {
 	{ param => 'taxon_id', valid => POS_VALUE, list => ','},
 	    "Return only records associated with the specified taxonomic name(s), specified by numeric identifier.",
 	    "You may specify multiple identifiers, separated by commas.",
+	# [Changed by Claude under the guidance of Michael McClennen: data1.1 rework. This
+	# parameter was always ignored.]
 	{ param => 'taxon_actual', valid => FLAG_VALUE },
-	    "If this parameter is specified, then only records that were actually identified with the",
-	    "specified taxonomic name and not those which match due to synonymy",
-	    "or other correspondences between taxa.  This is a flag parameter, which does not need any value.",
+	    "This parameter is no longer supported, and is ignored.",
 	{ param => 'base_name', valid => \&PB1::TaxonData::validNameSpec, list => ',' },
 	    "Return only records associated with the specified taxonomic name(s), I<including subtaxa>.",
 	    "You may specify multiple names, separated by commas.",

@@ -43,8 +43,12 @@ sub initialize {
 	{ output => 'scale_no', com_name => 'sca' },
 	    "The time scale in which this interval lies.  An interval may be reported more than",
 	    "once, as a member of different time scales",
+	# [Changed by Claude under the guidance of Michael McClennen: data1.1 rework. The
+	# level now comes from the interval's type, for timescale 1 only.]
 	{ output => 'scale_level', com_name => 'lvl', pbdb_name => 'level' },
-	    "The level within the time scale to which this interval belongs",
+	    "The level within the time scale to which this interval belongs: for time scale 1,",
+	    "1 for an eon, 2 for an era, 3 for a period, 4 for an epoch, and 5 for an age.",
+	    "For the other time scales, the level is 0.",
 	{ output => 'interval_name', com_name => 'nam' },
 	    "The name of this interval",
 	{ output => 'abbrev', com_name => 'abr' },
