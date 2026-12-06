@@ -657,8 +657,11 @@ sub initialize {
 	{ output => 'protected', com_name => 'ptd' },
 	    "The protected status of the land on which the collection is located, if known.");
     
+    # [Changed by Claude under the guidance of Michael McClennen: 'early_int_no' and
+    # 'late_int_no' are selected too, for the data1.1 block 'time'. They are not output.]
+    
     $ds->define_block('1.2:colls:time' =>
-	{ select => 'im.cx_int_no', tables => 'im' },
+	{ select => ['im.cx_int_no', 'im.early_int_no', 'im.late_int_no'], tables => 'im' },
 	{ output => 'cx_int_no', com_name => 'cxi' },
     	    "The identifier of the most specific single interval from the selected timescale that",
     	    "covers the entire time range associated with the collection or cluster.");
@@ -2337,6 +2340,12 @@ sub summary {
     
     if ( $tables->{im} )
     {
+	# [Added by Claude under the guidance of Michael McClennen: the block 'time'
+	# also selects 'early_int_no' and 'late_int_no', for data1.1. They have no
+	# meaning for a summary cluster, and the table 'im' is not joined here.]
+	
+	$fields =~ s{ \s* , \s* im[.](?:early|late)_int_no }{}xsg;
+	
 	if ( $tables->{c} )
 	{
 	    $fields =~ s{ im[.]cx_int_no }{max(c.early_age) as early_age, min(c.late_age) as late_age}xs;
@@ -2431,10 +2440,13 @@ sub summary {
     # If we want the containing interval numbers, we have to specify this as
     # an inner and an outer query.
     
+    # [Changed by Claude under the guidance of Michael McClennen: 'early_int_no' and
+    # 'late_int_no' are selected too, for the data1.1 block 'time'. They are not output.]
+    
     if ( $request->has_block('1.2:colls:time') )
     {
 	$request->{main_sql} = "
-	SELECT $calc innerq.*, im.cx_int_no
+	SELECT $calc innerq.*, im.cx_int_no, im.early_int_no, im.late_int_no
 	FROM (SELECT $fields FROM $TABLE{SUMMARY_BINS} as s $summary_joins
 		WHERE $filter_string
 		GROUP BY s.bin_id
@@ -6410,7 +6422,12 @@ sub generateBasisCode {
 
     my ($request, $record) = @_;
     
-    return $BASIS_CODE{$record->{llb}||''} . $PREC_CODE{$record->{llp}||''};
+    # [Changed by Claude under the guidance of Michael McClennen: the fields are
+    # 'latlng_basis' and 'latlng_precision', as the block '1.2:colls:loc' selects them.
+    # The fields 'llb' and 'llp' do not exist, so the code was always '__'.]
+    
+    return $BASIS_CODE{$record->{latlng_basis}||''} .
+	$PREC_CODE{$record->{latlng_precision}||''};
 }
 
 

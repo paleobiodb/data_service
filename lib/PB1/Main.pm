@@ -151,7 +151,10 @@ unless ( Dancer::config->{no_old_versions} )
 			place => 1,
 			usage => [ "/occs/single.json?id=1001&show=loc", 
 				   "/occs/single.txt?id=1001&show=loc,crmod" ],
-			method => 'get',
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'get_occs_v12',
 			post_configure_hook => 'prune_field_list',
 			output => '1.1:occs:basic',
 			optional_output => '1.1:occs:basic_map',
@@ -163,7 +166,10 @@ unless ( Dancer::config->{no_old_versions} )
     $ds1->define_node({ path => 'occs/list',
 			place => 2,
 			usage => [ "/occs/list.txt?base_name=Cetacea&interval=Miocene&show=loc,time" ],
-			method => 'list',
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'list_occs_v12',
 			post_configure_hook => 'prune_field_list',
 			output => '1.1:occs:basic',
 			optional_output => '1.1:occs:basic_map',
@@ -175,7 +181,10 @@ unless ( Dancer::config->{no_old_versions} )
     $ds1->define_node({ path => 'occs/refs',
 			place => 3,
 			usage => [ "/occs/refs.ris?base_name=Cetacea&interval=Miocene&textresult" ],
-			method => 'refs',
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'refs_occs_v12',
 			allow_format => '+ris,-xml',
 			output => '1.1:refs:basic',
 			optional_output => '1.1:refs:output_map',
@@ -188,7 +197,10 @@ unless ( Dancer::config->{no_old_versions} )
     $ds1->define_node({ path => 'occs/taxa',
 			place => 4,
 			usage => [ "/occs/taxa.txt?base_name=Cetacea&interval=Miocene" ],
-			method => 'taxa',
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'taxa_occs_v12',
 			output => '1.1:taxa:basic',
 			optional_output => '1.1:taxa:output_map',
 			default_save_filename => 'pbdb_taxa',
@@ -214,7 +226,10 @@ unless ( Dancer::config->{no_old_versions} )
 			title => 'Single fossil collection',
 			usage => [ "colls/single.json?id=50068&show=loc,time" ],
 			post_configure_hook => 'prune_field_list',
-			method => 'get',
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'get_colls_v12',
 			output => '1.1:colls:basic',
 			optional_output => '1.1:colls:basic_map' },
 	"This path returns information about a single collection, selected by its identifier.");
@@ -224,7 +239,10 @@ unless ( Dancer::config->{no_old_versions} )
 			title => 'Lists of fossil collections',
 			usage => [ "colls/list.txt?base_name=Cetacea&interval=Miocene&show=ref,loc,time" ],
 			post_configure_hook => 'prune_field_list',
-			method => 'list',
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'list_colls_v12',
 			output => '1.1:colls:basic',
 			optional_output => '1.1:colls:basic_map' },
 	"This path returns information about multiple collections, selected according to the",
@@ -235,7 +253,10 @@ unless ( Dancer::config->{no_old_versions} )
 			title => 'Geographic clusters of fossil collections',
 			usage => [ "colls/summary.json?lngmin=0.0&lngmax=15.0&latmin=0.0&latmax=15.0&level=2",
 				   "config.json?show=clusters" ],
-			method => 'summary',
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'summary_colls_v12',
 			output => '1.1:colls:summary',
 			optional_output => '1.1:colls:summary_map' },
 	"This path returns information about geographic clusters of collections.  These clusters",
@@ -246,7 +267,10 @@ unless ( Dancer::config->{no_old_versions} )
 			place => 4,
 			title => 'Bibliographic references for fossil collections',
 			usage => [ "colls/refs.ris?base_name=Cetacea&interval=Miocene&show=comments&textresult" ],
-			method => 'refs',
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'refs_colls_v12',
 			allow_format => '+ris',
 			output => '1.1:refs:basic',
 			default_save_filename => 'pbdb_refs',

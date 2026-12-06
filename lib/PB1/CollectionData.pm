@@ -182,7 +182,9 @@ sub initialize {
         { select => ['r.author1init as a_ai1', 'r.author1last as a_al1', 'r.author2init as a_ai2', 
 	  	     'r.author2last as a_al2', 'r.otherauthors as a_oa', 'r.pubyr as a_pubyr'],
           tables => ['r'] },
-        { set => 'attribution', from => '*', code => \&generateAttribution },
+        # [Changed by Claude under the guidance of Michael McClennen: the routine is in
+        # PB1::CommonData, and is not imported, so every request with 'show=attr' failed.]
+        { set => 'attribution', from => '*', code => \&PB1::CommonData::generateAttribution },
         { set => 'pubyr', from => 'a_pubyr' });
     
     $ds->define_block('1.1:colls:ref' =>
@@ -2126,6 +2128,303 @@ sub adjustPCIntervals {
     
     my $a = 1;	# we can stop here when debugging
 }    
+
+
+# list_colls_v12 ( )
+# 
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Answer
+# colls/list by running the data1.2 operation colls/list, then converting each record
+# into the one the data1.1 output blocks expect. This replaces 'list' for colls/list.
+
+sub list_colls_v12 {
+    
+    my ($request) = @_;
+    
+    my %params = ( extids => 'no', show => $request->v12_colls_show );
+    
+    v12_main_selection($request, \%params, 'colls', { id => 'coll_id' });
+    
+    # Translate the order. Data1.1 sorts by collection number if none is given. Data1.2
+    # has no order by plate.
+    
+    my %ORDER_MAP = ( earlyage => 'max_ma', lateage => 'min_ma', agespan => 'agespread',
+		      geogroup => 'stratgroup' );
+    my @order;
+    
+    foreach my $term ( $request->clean_param_list('order') )
+    {
+	my ($name, $dir) = $term =~ /^(\w+)(.*)/;
+	
+	if ( $name eq 'plate' )
+	{
+	    $request->add_warning("The order 'plate' is not supported, and was ignored");
+	    next;
+	}
+	
+	push @order, ($ORDER_MAP{$name} || $name) . $dir;
+    }
+    
+    $params{order} = @order ? join(',', @order) : 'id';
+    
+    PB1::Translate::v12_special_params($request, \%params);
+    
+    my $r2 = PB1::Translate::v12_list_execute($request, 'colls/list.json', \%params) or return;
+    
+    PB1::Translate::v12_take_result($request, $r2, sub {
+	my ($request, $record) = @_;
+	v12_collection_record($record);
+    });
+    
+    return 1;
+}
+
+
+# get_colls_v12 ( )
+# 
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Answer
+# colls/single by running the data1.2 operation colls/single. An identifier that is
+# not found gives an empty result, as in data1.1.
+
+sub get_colls_v12 {
+    
+    my ($request) = @_;
+    
+    my %params = ( extids => 'no', show => $request->v12_colls_show,
+		   coll_id => $request->clean_param('id') );
+    
+    my $r2 = PB1::Translate::v12_list_execute($request, 'colls/single.json', \%params) or return;
+    
+    $request->{main_record} = v12_collection_record($r2->{main_record}) if $r2->{main_record};
+    
+    return 1;
+}
+
+
+# refs_colls_v12 ( )
+# 
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Answer
+# colls/refs by running the data1.2 operation colls/refs. Data1.1 returned all of the
+# references of the selected collections, primary and secondary, and always gave the
+# comments in RIS.
+
+sub refs_colls_v12 {
+    
+    my ($request) = @_;
+    
+    my %params = ( extids => 'no', ref_type => 'all' );
+    
+    v12_main_selection($request, \%params, 'colls', { id => 'coll_id' });
+    
+    PB1::Translate::v12_refs_params($request, \%params);
+    PB1::Translate::v12_special_params($request, \%params);
+    
+    my $r2 = PB1::Translate::v12_list_execute($request, 'colls/refs.json', \%params) or return;
+    
+    PB1::Translate::v12_take_refs($request, $r2, 'keep comments');
+    
+    return 1;
+}
+
+
+# summary_colls_v12 ( )
+# 
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Answer
+# colls/summary by running the data1.2 operation colls/summary, which gives the same
+# clusters. Data1.2 gives the cluster levels only with 'show=bin'.
+
+sub summary_colls_v12 {
+    
+    my ($request) = @_;
+    
+    my %SHOW_MAP = ( ext => 'ext', time => 'time' );
+    
+    my @show = ('bin', grep { $_ } map { $SHOW_MAP{$_} } $request->clean_param_list('show'));
+    
+    my %params = ( extids => 'no', show => join(',', @show),
+		   level => $request->clean_param('level') );
+    
+    v12_main_selection($request, \%params, 'colls', { id => 'coll_id' });
+    
+    PB1::Translate::v12_special_params($request, \%params);
+    
+    my $r2 = PB1::Translate::v12_list_execute($request, 'colls/summary.json', \%params) or return;
+    
+    PB1::Translate::v12_take_result($request, $r2, sub { });
+    
+    return 1;
+}
+
+
+# v12_colls_show ( )
+# 
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Translate
+# the 'show' values of a colls/list or colls/single request into data1.2 ones. The
+# block 'secref' is always included, because the data1.1 field 'reference_no' lists the
+# secondary references too, and so is 'loc', which selects the fields from which the
+# data1.1 basic block builds the code 'llp'.
+
+sub v12_colls_show {
+    
+    my ($request) = @_;
+    
+    my %SHOW_MAP = ( bin => 'bin', attr => 'refattr', ref => 'ref', loc => 'loc',
+		     paleoloc => 'paleoloc', prot => 'prot', time => 'time', strat => 'strat',
+		     stratext => 'stratext', lith => 'lith', lithext => 'lithext', geo => 'geo',
+		     ent => 'ent', entname => 'entname', crmod => 'crmod' );
+    
+    my @show = ('secref', 'loc');
+    
+    foreach my $v ( $request->clean_param_list('show') )
+    {
+	push @show, $SHOW_MAP{$v} if $SHOW_MAP{$v};
+    }
+    
+    return join(',', @show);
+}
+
+
+# v12_collection_record ( record )
+# 
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Convert a
+# raw collection record from data1.2 into the one the data1.1 output blocks expect. Most
+# fields already have the data1.1 names; data1.2 calls the collection subset
+# 'container_no'. The data1.1 basic block builds the code 'llp' from 'llb' and 'llp',
+# and the list of references from 'reference_nos'. The block 'attr' builds the
+# attribution from the fields 'a_*'.
+
+sub v12_collection_record {
+    
+    my ($r) = @_;
+    
+    $r->{llb} = $r->{latlng_basis};
+    $r->{llp} = $r->{latlng_precision};
+    $r->{collection_subset} = $r->{container_no};
+    $r->{r_editors} //= $r->{r_editor};
+    
+    if ( defined $r->{r_al1} )
+    {
+	$r->{"a_$_"} = $r->{"r_$_"} foreach qw(ai1 al1 ai2 al2 oa pubyr);
+    }
+    
+    return $r;
+}
+
+
+# v12_main_selection ( request, params, prefix, id_map )
+# 
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Add to the
+# hash $params the data1.2 counterparts of the data1.1 parameters that select
+# collections and occurrences (1.1:main_selector). The dates and people select records
+# of the kind given by $prefix ('occs' or 'colls'). The hash $id_map gives the data1.2
+# names of the identifier parameters of the operation. The parameter 'taxon_actual'
+# made no difference in data1.1, so it is ignored. The default time rule in data1.1 is
+# 'buffer', with bounds that data1.1 took from a table (see v12_interval_buffers).
+
+sub v12_main_selection {
+    
+    my ($request, $params, $prefix, $id_map) = @_;
+    
+    my $valid = $request->{valid};
+    
+    my %PARAM_MAP = ( %$id_map, clust_id => 'clust_id',
+		      taxon_name => 'taxon_name', taxon_id => 'taxon_id',
+		      base_name => 'base_name', base_id => 'base_id', exclude_id => 'exclude_id',
+		      ident => 'idtype', lngmin => 'lngmin', lngmax => 'lngmax',
+		      latmin => 'latmin', latmax => 'latmax', loc => 'loc', plate => 'plate',
+		      pgm => 'pgm', country => 'cc', continent => 'continent',
+		      formation => 'formation', stratgroup => 'stratgroup', member => 'member',
+		      min_ma => 'min_ma', max_ma => 'max_ma', interval_id => 'interval_id',
+		      interval => 'interval', timerule => 'timerule', earlybuffer => 'timebuffer',
+		      latebuffer => 'latebuffer' );
+    
+    foreach my $p ( qw(created_before created_after modified_before modified_after
+		       authorized_by entered_by modified_by touched_by) )
+    {
+	$PARAM_MAP{$p} = "${prefix}_$p";
+    }
+    
+    foreach my $p ( keys %PARAM_MAP )
+    {
+	my $v = $valid->value($p);
+	next unless defined $v && $v ne '';
+	$v = join(',', @$v) if ref $v eq 'ARRAY';
+	
+	# The data1.1 validation quotes dates for SQL, as in "'2015-01-01 00:00:00'".
+	
+	$v =~ s/^'(.*)'$/$1/ if $p =~ /^(created|modified)_(before|after)$/;
+	
+	$params->{$PARAM_MAP{$p}} = $v;
+    }
+    
+    $params->{timerule} ||= 'buffer';
+    
+    v12_interval_buffers($request, $params);
+}
+
+
+# v12_interval_buffers ( request, params )
+# 
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] With the time
+# rule 'buffer' (the data1.1 default) and an interval, data1.1 took the bounds of the
+# buffer from the interval buffer table. Data1.2 computes them from 'timebuffer' and
+# 'latebuffer', so these are set in the hash $params to give the same bounds, unless the
+# request specified them itself. Data1.2 replaces a late buffer of zero with the early
+# buffer, so a negligible one is given instead.
+
+sub v12_interval_buffers {
+    
+    my ($request, $params) = @_;
+    
+    my $time_rule = $request->clean_param('timerule') || 'buffer';
+    my $interval_no = $request->clean_param('interval_id');
+    my $interval_name = $request->clean_param('interval');
+    
+    return unless $time_rule eq 'buffer' && ($interval_no || $interval_name);
+    
+    my $dbh = $request->get_connection;
+    my ($early_age, $late_age, $early_bound, $late_bound);
+    
+    if ( $interval_no )
+    {
+	my $quoted = $dbh->quote($interval_no);
+	
+	($early_age, $late_age, $early_bound, $late_bound) = $dbh->selectrow_array("
+		SELECT early_age, late_age, early_bound, late_bound
+		FROM $INTERVAL_DATA as i LEFT JOIN $SCALE_MAP as sm using (interval_no)
+			LEFT JOIN $INTERVAL_BUFFER using (interval_no)
+		WHERE interval_no = $quoted ORDER BY sm.scale_no LIMIT 1");
+    }
+    
+    else
+    {
+	my $quoted = $dbh->quote($interval_name);
+	
+	($early_age, $late_age, $early_bound, $late_bound) = $dbh->selectrow_array("
+		SELECT early_age, late_age, early_bound, late_bound
+		FROM $INTERVAL_DATA as i LEFT JOIN $SCALE_MAP as sm using (interval_no)
+			LEFT JOIN $INTERVAL_BUFFER using (interval_no)
+		WHERE interval_name like $quoted ORDER BY sm.scale_no LIMIT 1");
+    }
+    
+    # If the interval is not found, leave it to data1.2 to report.
+    
+    return unless defined $early_age;
+    
+    $early_bound //= $early_age + ( $early_age > 65 ? 12 : 5 );
+    $late_bound //= $late_age - ( $late_age > 65 ? 12 : 5 );
+    $late_bound = 0 if $late_bound < 0;
+    
+    unless ( $request->clean_param('earlybuffer') )
+    {
+	$params->{timebuffer} = $early_bound - $early_age;
+    }
+    
+    unless ( $request->clean_param('latebuffer') )
+    {
+	my $late_buffer = $late_age - $late_bound;
+	$params->{latebuffer} = $late_buffer > 0 ? $late_buffer : '0.000001';
+    }
+}
 
 
 # generate_order_clause ( options )

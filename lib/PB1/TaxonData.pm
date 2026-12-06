@@ -999,16 +999,16 @@ sub list_v12 {
     $order =~ s/^extant_size/extsize/;
     $params{order} = $order;
     
-    $request->v12_special_params(\%params);
+    PB1::Translate::v12_special_params($request, \%params);
     
     # Run the data1.2 operation, and take over its result. Each record is converted
     # just before it is output.
     
-    my $r2 = $request->v12_list_execute('taxa/list.json', \%params) or return;
+    my $r2 = PB1::Translate::v12_list_execute($request, 'taxa/list.json', \%params) or return;
     
     my $entname = $request->has_block('entname');
     
-    $request->v12_take_result($r2, sub {
+    PB1::Translate::v12_take_result($request, $r2, sub {
 	my ($request, $record) = @_;
 	PB2::CommonData::process_entnames($r2, $record) if $entname;
 	$request->v12_taxon_record($record);
@@ -1038,16 +1038,7 @@ sub refs_v12 {
     
     my $valid = $request->{valid};
     
-    # The comments are always selected by data1.2 taxa/refs, so 'comments' needs no
-    # data1.2 counterpart.
-    
-    my %SHOW_MAP = ( formatted => 'formatted', both => 'both', ent => 'ent',
-		     entname => 'entname', crmod => 'crmod' );
-    
-    my @show = grep { $_ } map { $SHOW_MAP{$_} } $request->clean_param_list('show');
-    
     my %params = ( extids => 'no' );
-    $params{show} = join(',', @show) if @show;
     
     $request->v12_taxa_selection(\%params) or return;
     
@@ -1062,71 +1053,14 @@ sub refs_v12 {
     $params{ref_type} = $SELECT_MAP{$select} || 'auth,class';
     $params{variant} = 'all' if ($valid->value('spelling') || '') eq 'all';
     
-    # Translate the filters on references. Data1.2 has no 'primary' (first author only)
-    # for this operation.
+    PB1::Translate::v12_refs_params($request, \%params);
+    PB1::Translate::v12_special_params($request, \%params);
     
-    my %FILTER_MAP = ( author => 'ref_author', year => 'ref_pubyr', pubtitle => 'pub_title' );
+    my $r2 = PB1::Translate::v12_list_execute($request, 'taxa/refs.json', \%params) or return;
     
-    foreach my $p ( keys %FILTER_MAP )
-    {
-	my $v = $valid->value($p);
-	$params{$FILTER_MAP{$p}} = $v if defined $v && $v ne '';
-    }
-    
-    $request->add_warning("The parameter 'primary' is not supported, and was ignored")
-	if defined $valid->value('primary') && $valid->value('primary') ne '';
-    
-    $request->v12_special_params(\%params);
-    
-    my $r2 = $request->v12_list_execute('taxa/refs.json', \%params) or return;
-    
-    my $entname = $request->has_block('entname');
-    my $comments = $request->has_block('comments');
-    
-    $request->v12_take_result($r2, sub {
-	my ($request, $record) = @_;
-	PB2::CommonData::process_entnames($r2, $record) if $entname;
-	v12_reference_record($record, $comments);
-    });
+    PB1::Translate::v12_take_refs($request, $r2);
     
     return 1;
-}
-
-
-# v12_reference_record ( record )
-# 
-# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Convert a
-# raw reference record from data1.2 into the one the data1.1 output blocks expect. The
-# data1.1 block computes 'ref_type' from flags, which are set here from the data1.2
-# codes: A (authority) and V (variant) count as authority, C as classification, U (an
-# opinion not used for classification) as opinion, O as occurrence, P as primary
-# collection reference, and Q as collection reference. If $comments is false, the
-# comments are removed, so that the RIS format does not output them either.
-
-sub v12_reference_record {
-    
-    my ($r, $comments) = @_;
-    
-    my $type = $r->{ref_type} || '';
-    
-    $r->{is_auth} = 1 if $type =~ /[AV]/;
-    $r->{is_class} = 1 if $type =~ /C/;
-    $r->{is_opinion} = 1 if $type =~ /U/;
-    $r->{is_occ} = 1 if $type =~ /O/;
-    $r->{is_primary} = 1 if $type =~ /P/;
-    $r->{is_coll} = 1 if $type =~ /Q/;
-    
-    # Most data1.2 operations call the editors 'r_editor', but taxa/refs uses the data1.1
-    # name. The comments are output only with 'show=comments', which the caller checks.
-    
-    $r->{r_editors} //= $r->{r_editor};
-    delete $r->{r_comments} unless $comments;
-    
-    $r->{authorizer_name} = $r->{authorizer};
-    $r->{enterer_name} = $r->{enterer};
-    $r->{modifier_name} = $r->{modifier};
-    
-    return $r;
 }
 
 
@@ -1142,11 +1076,11 @@ sub auto_v12 {
     
     my %params = ( name => $request->clean_param('name') );
     
-    $request->v12_special_params(\%params);
+    PB1::Translate::v12_special_params($request, \%params);
     
-    my $r2 = $request->v12_list_execute('taxa/auto.json', \%params) or return;
+    my $r2 = PB1::Translate::v12_list_execute($request, 'taxa/auto.json', \%params) or return;
     
-    $request->v12_take_result($r2, sub {
+    PB1::Translate::v12_take_result($request, $r2, sub {
 	my ($request, $record) = @_;
 	$record->{taxon_rank} = $RANK_STRING{$record->{taxon_rank}} // $record->{taxon_rank};
     });
@@ -1259,69 +1193,6 @@ sub v12_taxa_selection {
     $params->{taxon_status} = $valid->value('status') || 'valid';
     
     return $rel;
-}
-
-
-# v12_special_params ( params )
-# 
-# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Add to the
-# hash $params the special parameters of this request that affect the query: the limit,
-# the offset, and whether to count the records found.
-
-sub v12_special_params {
-    
-    my ($request, $params) = @_;
-    
-    my $limit = $request->result_limit;
-    my $offset = $request->result_offset;
-    
-    $params->{limit} = $limit if defined $limit;
-    $params->{offset} = $offset if $offset;
-    $params->{rowcount} = 1 if $request->display_counts;
-}
-
-
-# v12_list_execute ( path, params )
-# 
-# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Run the
-# data1.2 operation $path with the parameters $params, and return the data1.2 request.
-# A name that is not found gives an empty result, as in data1.1, rather than an error.
-
-sub v12_list_execute {
-    
-    my ($request, $path, $params) = @_;
-    
-    my $r2 = eval { PB1::Translate::v12_execute($request, $path, $params) };
-    
-    if ( my $error = $@ )
-    {
-	return if ref $error && $error->{code} && $error->{code} eq '404';
-	die $error;
-    }
-    
-    return $r2;
-}
-
-
-# v12_take_result ( r2, convert )
-# 
-# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Take over
-# the result of the data1.2 request $r2, which may be a list of records or a statement
-# handle that is read while the output is generated. The routine $convert is called on
-# each record just before it is output, as a before_record_hook.
-
-sub v12_take_result {
-    
-    my ($request, $r2, $convert) = @_;
-    
-    $request->{v12_request} = $r2;
-    $request->{main_result} = $r2->{main_result} if $r2->{main_result};
-    $request->{main_sth} = $r2->{main_sth} if $r2->{main_sth};
-    $request->{result_count} = $r2->{result_count} if defined $r2->{result_count};
-    $request->{offset_handled} = 1 if $r2->{offset_handled};
-    $request->{main_sql} = $r2->{main_sql};
-    
-    $request->{hook_enabled}{before_record_hook} = [ $convert ];
 }
 
 

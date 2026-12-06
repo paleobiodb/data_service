@@ -18,7 +18,8 @@ use Carp qw(croak);
 
 use Exporter 'import';
 
-our (@EXPORT_OK) = qw(v12_execute);
+our (@EXPORT_OK) = qw(v12_execute v12_special_params v12_list_execute v12_take_result
+		      v12_refs_params v12_take_refs v12_reference_record);
 
 
 # v12_execute ( request, path, params )
@@ -126,6 +127,159 @@ sub v12_execute {
     $request->add_warning($r2->warnings);
     
     return $r2;
+}
+
+
+# v12_special_params ( request, params )
+# 
+# Add to the hash $params the special parameters of the data1.1 request $request that
+# affect the query: the limit, the offset, and whether to count the records found.
+
+sub v12_special_params {
+    
+    my ($request, $params) = @_;
+    
+    my $limit = $request->result_limit;
+    my $offset = $request->result_offset;
+    
+    $params->{limit} = $limit if defined $limit;
+    $params->{offset} = $offset if $offset;
+    $params->{rowcount} = 1 if $request->display_counts;
+}
+
+
+# v12_list_execute ( request, path, params )
+# 
+# Run the data1.2 operation $path with the parameters $params, and return the data1.2
+# request. A name that is not found gives an empty result, as in data1.1, rather than an
+# error.
+
+sub v12_list_execute {
+    
+    my ($request, $path, $params) = @_;
+    
+    my $r2 = eval { v12_execute($request, $path, $params) };
+    
+    if ( my $error = $@ )
+    {
+	return if ref $error && $error->{code} && $error->{code} eq '404';
+	die $error;
+    }
+    
+    return $r2;
+}
+
+
+# v12_take_result ( request, r2, convert )
+# 
+# Let the data1.1 request $request take over the result of the data1.2 request $r2,
+# which may be a list of records or a statement handle that is read while the output is
+# generated. The routine $convert is called on each record just before it is output, as
+# a before_record_hook.
+
+sub v12_take_result {
+    
+    my ($request, $r2, $convert) = @_;
+    
+    $request->{v12_request} = $r2;
+    $request->{main_result} = $r2->{main_result} if $r2->{main_result};
+    $request->{main_sth} = $r2->{main_sth} if $r2->{main_sth};
+    $request->{result_count} = $r2->{result_count} if defined $r2->{result_count};
+    $request->{offset_handled} = 1 if $r2->{offset_handled};
+    $request->{main_sql} = $r2->{main_sql};
+    
+    $request->{hook_enabled}{before_record_hook} = [ $convert ];
+}
+
+
+# v12_refs_params ( request, params )
+# 
+# Add to the hash $params the data1.2 counterparts of the data1.1 parameters 'show',
+# 'author', 'primary', 'year' and 'pubtitle', for the operations that list references.
+# Data1.2 always selects the comments, so the data1.1 value 'comments' needs no
+# counterpart (see v12_reference_record).
+
+sub v12_refs_params {
+    
+    my ($request, $params) = @_;
+    
+    my $valid = $request->{valid};
+    
+    my %SHOW_MAP = ( formatted => 'formatted', both => 'both', ent => 'ent',
+		     entname => 'entname', crmod => 'crmod' );
+    
+    my @show = grep { $_ } map { $SHOW_MAP{$_} } $request->clean_param_list('show');
+    
+    $params->{show} = join(',', @show) if @show;
+    
+    my %FILTER_MAP = ( author => 'ref_author', primary => 'ref_primary', year => 'ref_pubyr',
+		       pubtitle => 'pub_title' );
+    
+    foreach my $p ( keys %FILTER_MAP )
+    {
+	my $v = $valid->value($p);
+	$params->{$FILTER_MAP{$p}} = $v if defined $v && $v ne '';
+    }
+}
+
+
+# v12_take_refs ( request, r2, keep_comments )
+# 
+# Let the data1.1 request $request take over the reference records found by the data1.2
+# request $r2, converting each one as it is output. The comments are kept if
+# $keep_comments is true or the request has 'show=comments'. They affect only the RIS
+# format, which outputs them whenever they are present; the other formats output them
+# only with 'show=comments'. In data1.1, occs/refs always gave them in RIS, and taxa/refs
+# never did.
+
+sub v12_take_refs {
+    
+    my ($request, $r2, $keep_comments) = @_;
+    
+    my $entname = $request->has_block('entname');
+    my $comments = $keep_comments || $request->has_block('comments');
+    
+    v12_take_result($request, $r2, sub {
+	my ($request, $record) = @_;
+	PB2::CommonData::process_entnames($r2, $record) if $entname;
+	v12_reference_record($record, $comments);
+    });
+}
+
+
+# v12_reference_record ( record, comments )
+# 
+# Convert a raw reference record from data1.2 into the one the data1.1 output blocks
+# expect. The data1.1 block computes 'ref_type' from flags, which are set here from the
+# data1.2 codes: A (authority) and V (variant) count as authority, C as classification,
+# U (an opinion not used for classification) as opinion, O as occurrence, P as primary
+# collection reference, and Q as collection reference. If $comments is false, the
+# comments are removed, so that the RIS format does not output them either.
+
+sub v12_reference_record {
+    
+    my ($r, $comments) = @_;
+    
+    my $type = $r->{ref_type} || '';
+    
+    $r->{is_auth} = 1 if $type =~ /[AV]/;
+    $r->{is_class} = 1 if $type =~ /C/;
+    $r->{is_opinion} = 1 if $type =~ /U/;
+    $r->{is_occ} = 1 if $type =~ /O/;
+    $r->{is_primary} = 1 if $type =~ /P/;
+    $r->{is_coll} = 1 if $type =~ /Q/;
+    
+    # Most data1.2 operations call the editors 'r_editor', but taxa/refs uses the data1.1
+    # name. The comments are output only with 'show=comments', which the caller checks.
+    
+    $r->{r_editors} //= $r->{r_editor};
+    delete $r->{r_comments} unless $comments;
+    
+    $r->{authorizer_name} = $r->{authorizer};
+    $r->{enterer_name} = $r->{enterer};
+    $r->{modifier_name} = $r->{modifier};
+    
+    return $r;
 }
 
 1;

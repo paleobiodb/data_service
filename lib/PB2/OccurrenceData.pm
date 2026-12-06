@@ -83,6 +83,9 @@ sub initialize {
 	    "Show the individual components of the taxonomic identification of the occurrence.",
 	    "These values correspond to the value of F<identified_name> in the basic record,",
 	    "and so this additional section will rarely be needed.",
+	# [Added by Claude under the guidance of Michael McClennen: an undocumented block
+	# for data1.1 occs/list, which selects its 'matched' taxon. It outputs nothing.]
+	{ value => 'seniorname', maps_to => '1.2:occs:senior_name', undocumented => 1 },
         { value => 'rem', maps_to => '1.2:occs:rem' },
 	    "Any additional remarks that were entered about the occurrence.",
  	{ value => 'img', maps_to => '1.2:taxa:img' },
@@ -523,6 +526,16 @@ sub initialize {
 	    "The abundance of this occurrence within its containing collection",
 	{ output => 'abund_unit', com_name => 'abu' },
 	    "The unit in which this abundance is expressed");
+    
+    # [Added by Claude under the guidance of Michael McClennen: the current spelling of
+    # the senior synonym of the identified taxon, or of the identified taxon itself if it
+    # has none. This is the 'matched' taxon of data1.1 occs/list. Unlike the accepted
+    # taxon, it is not the containing taxon for a name that is not valid.]
+    
+    $ds->define_block('1.2:occs:senior_name' =>
+	{ select => ['tsy.orig_no as senior_no', 'tsy.spelling_no as senior_spelling',
+		     'tsy.name as senior_name', 'tsy.rank as senior_rank'],
+	  tables => ['t', 'tsy'] });
     
     $ds->define_block('1.2:occs:rem' =>
 	{ select => ['oc.comments'], tables => ['oc'] },
@@ -4270,6 +4283,12 @@ sub generateJoinList {
     
     $join_list .= "LEFT JOIN $TABLE{TAXON_TREES} as tv on tv.orig_no = t.accepted_no\n"
 	if $tables->{tv} || $tables->{e};
+    
+    # [Added by Claude under the guidance of Michael McClennen: for the block
+    # 1.2:occs:senior_name.]
+    
+    $join_list .= "LEFT JOIN $TABLE{TAXON_TREES} as tsy on tsy.orig_no = t.synonym_no\n"
+	if $tables->{tsy};
     $join_list .= "LEFT JOIN $TABLE{TAXON_LOWER} as pl on pl.orig_no = $t.orig_no\n"
 	if $tables->{pl};
     $join_list .= "LEFT JOIN $TABLE{TAXON_INTS} as ph on ph.ints_no = $t.ints_no\n"
