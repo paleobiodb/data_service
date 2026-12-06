@@ -5,7 +5,7 @@
 #
 # The purpose of this file is to test the operations /data1.1/intervals/*, scales/*,
 # strata/*, people/*, refs/* and config, which now run the data1.2 code (data1.1
-# rework).
+# rework), and the data1.1 documentation.
 #
 # Added by Claude under the guidance of Michael McClennen.
 #
@@ -15,7 +15,7 @@
 
 use strict;
 
-use Test::More tests => 7;
+use Test::More tests => 8;
 
 use lib qw(lib ../lib t);
 
@@ -217,4 +217,46 @@ subtest 'taxa/match' => sub {
     
     $T->fetch_nocheck("/taxa/match.json?name=Canis", "taxa/match");
     $T->ok_response_code('404', "taxa/match gets a 404 response");
+};
+
+
+# Check the documentation: the main page describes the recent changes, every page that it
+# links to (directly or not) exists, and fields that are always empty are not listed.
+
+subtest 'documentation' => sub {
+    
+    my $index = $T->fetch_url("/index.html", "main page") || return;
+    
+    like( $index->content, qr{RECENT CHANGES}, "the main page describes the recent changes" );
+    
+    my @todo = ('/index.html');
+    my %seen = ('/index.html' => 1);
+    my (@broken, %page);
+    
+    while ( my $path = shift @todo )
+    {
+	my $response = $T->fetch_nocheck($path, "page $path");
+	
+	unless ( $response && $response->is_success )
+	{
+	    push @broken, $path;
+	    next;
+	}
+	
+	$page{$path} = $response->content;
+	
+	foreach my $link ( $page{$path} =~ m{href="/data1\.1(/[^"#?]+\.html)"}g )
+	{
+	    push @todo, $link unless $seen{$link}++;
+	}
+    }
+    
+    ok( keys %page > 30, "the pages are found" );
+    ok( ! @broken, "every linked page exists" ) ||
+	diag("    for example $broken[0]");
+    
+    unlike( $page{'/colls/list_doc.html'} // '', qr{lv4|lv5},
+	    "colls/list does not list the empty cluster levels" );
+    ok( ! grep( { m{href="[^"]*taxa/(icon|list_images|match)\b} } values %page ),
+	"no page links to an operation that was removed" );
 };
