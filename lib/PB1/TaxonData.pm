@@ -16,6 +16,7 @@ use Carp qw(carp croak);
 use TaxonDefs qw(%TAXON_TABLE %TAXON_RANK %RANK_STRING);
 use TableDefs qw($PHYLOPICS $PHYLOPIC_NAMES);
 use TaxonomyOld;
+use PB1::Translate;		# [Added by Claude under the guidance of Michael McClennen]
 
 use Moo::Role;
 
@@ -774,6 +775,553 @@ sub get {
     }
     
     return 1;
+}
+
+
+# get_v12 ( )
+# 
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Answer
+# taxa/single by running the data1.2 operation taxa/single, then converting its record
+# into the one the data1.1 output blocks expect. This replaces 'get'.
+
+sub get_v12 {
+    
+    my ($request) = @_;
+    
+    my $r2 = $request->v12_get_taxon or return;
+    
+    my $r = $r2->{main_record};
+    
+    PB2::CommonData::process_entnames($r2, $r) if $request->has_block('entname');
+    
+    $request->{main_record} = $request->v12_taxon_record($r);
+    
+    return 1;
+}
+
+
+# v12_taxon_record ( record )
+# 
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Convert a
+# raw taxon record from the data1.2 operation taxa/single into the record that the
+# data1.1 output blocks expect. The raw values already have the form data1.1 used
+# (numeric ranks, '1' for extant, decimals as stored), so only names differ.
+
+sub v12_taxon_record {
+    
+    my ($request, $r) = @_;
+    
+    # The fields that data1.1 names differently.
+    
+    $r->{rank} = $r->{taxon_rank};
+    $r->{size} = $r->{taxon_size};
+    $r->{attribution} = $r->{taxon_attr};
+    
+    # In data1.1, 'parent_no' is the immediate parent, which may be a junior synonym.
+    
+    $r->{parent_no} = $r->{immpar_no} // $r->{senpar_no};
+    
+    # In data1.1, 'senior_no' is given only for junior synonyms and replaced names. In
+    # data1.2, 'accepted_no' also links an invalid name to the taxon that contains it.
+    
+    $r->{synonym_no} = $r->{accepted_no}
+	if $r->{status} && $r->{status} =~ qr{ synonym \s of | replaced \s by }xs;
+    
+    if ( $request->has_block('entname') )
+    {
+	$r->{authorizer_name} = $r->{authorizer};
+	$r->{enterer_name} = $r->{enterer};
+	$r->{modifier_name} = $r->{modifier};
+    }
+    
+    # The 'nav' block: the parent's rank is a name, and the counts of subtaxa have
+    # different names.
+    
+    if ( $request->has_block('nav') )
+    {
+	$r->{parent_name} = $r->{senpar_name} if defined $r->{senpar_name};
+	$r->{parent_rank} = $RANK_STRING{$r->{senpar_rank}} if $r->{senpar_rank};
+	$r->{phylum_count} = $r->{n_phyla};
+	$r->{class_count} = $r->{n_classes};
+	$r->{order_count} = $r->{n_orders};
+	$r->{family_count} = $r->{n_families};
+	$r->{genus_count} = $r->{n_genera};
+	
+	foreach my $f ( qw(parent_txn kingdom_txn phylum_txn class_txn order_txn family_txn) )
+	{
+	    $r->{$f} = v12_subtaxon($r->{$f}) if ref $r->{$f};
+	}
+	
+	foreach my $f ( qw(children phylum_list class_list order_list family_list genus_list
+			   subgenus_list species_list subspecies_list) )
+	{
+	    $r->{$f} = [ map { v12_subtaxon($_) } @{$r->{$f}} ] if ref $r->{$f} eq 'ARRAY';
+	}
+    }
+    
+    return $r;
+}
+
+
+# v12_subtaxon ( record )
+# 
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Convert a
+# data1.2 subtaxon record (from the 'nav' block) into a data1.1 one, in which the rank
+# is a name.
+
+sub v12_subtaxon {
+    
+    my ($s) = @_;
+    
+    return { taxon_no => $s->{taxon_no}, orig_no => $s->{orig_no},
+	     taxon_rank => $RANK_STRING{$s->{taxon_rank}} // $s->{taxon_rank},
+	     taxon_name => $s->{taxon_name}, synonym_no => $s->{accepted_no},
+	     size => $s->{taxon_size}, extant_size => $s->{extant_size},
+	     firstapp_ea => $s->{firstapp_ea} };
+}
+
+
+# v12_taxa_show ( nav )
+# 
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Translate
+# the 'show' values of this request into data1.2 ones. Values that are not valid in
+# data1.1 have already been dropped, with a warning, by the parameter validation. The
+# common name is part of the data1.1 basic block. The argument gives the data1.2 values
+# for the data1.1 'nav' block, which differ between taxa/single and taxa/list.
+
+sub v12_taxa_show {
+    
+    my ($request, $nav) = @_;
+    
+    my %SHOW_MAP = ( attr => 'attr', app => 'app', size => 'size', phylo => 'class',
+		     nav => $nav, img => 'img', ent => 'ent', entname => 'entname',
+		     crmod => 'crmod' );
+    
+    my @show = ('common');
+    
+    foreach my $v ( $request->clean_param_list('show') )
+    {
+	push @show, $SHOW_MAP{$v} if $SHOW_MAP{$v};
+    }
+    
+    return join(',', @show);
+}
+
+
+# v12_get_taxon ( )
+# 
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Translate the
+# parameters of this taxa/single request, and run the data1.2 operation taxa/single on
+# the senior synonym of the specified taxon, as data1.1 always did. Return the data1.2
+# request object, or nothing if the taxon was not found.
+
+sub v12_get_taxon {
+    
+    my ($request) = @_;
+    
+    my $valid = $request->{valid};
+    my %params = ( extids => 'no', show => $request->v12_taxa_show('nav') );
+    
+    # Look up the taxon by identifier or by name. Data1.1 returns an empty result
+    # rather than a 404 error if nothing is found.
+    
+    if ( my $id = $valid->value('id') )
+    {
+	$params{taxon_id} = $id;
+    }
+    
+    elsif ( defined( my $name = $valid->value('name') ) )
+    {
+	$params{taxon_name} = $name;
+    }
+    
+    else
+    {
+	return;
+    }
+    
+    my $r2 = eval { PB1::Translate::v12_execute($request, 'taxa/single.json', \%params) };
+    
+    if ( my $error = $@ )
+    {
+	return if ref $error && $error->{code} && $error->{code} eq '404';
+	die $error;
+    }
+    
+    my $r = $r2->{main_record} || return;
+    
+    # If this is not the accepted name of the senior synonym, fetch that instead.
+    
+    if ( $r->{accepted_no} && $r->{accepted_no} ne $r->{orig_no} ||
+	 $params{taxon_name} && $r->{spelling_no} && $r->{taxon_no} ne $r->{spelling_no} )
+    {
+	delete $params{taxon_name};
+	$params{taxon_id} = $r->{accepted_no} || $r->{orig_no};
+	
+	$r2 = PB1::Translate::v12_execute($request, 'taxa/single.json', \%params);
+    }
+    
+    return $r2;
+}
+
+
+# list_v12 ( )
+# 
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Answer
+# taxa/list by running the data1.2 operation taxa/list, then converting each record into
+# the one the data1.1 output blocks expect. This replaces 'list' for taxa/list.
+
+sub list_v12 {
+    
+    my ($request) = @_;
+    
+    my $valid = $request->{valid};
+    
+    # Data1.2 has no 'nav' block for lists. The data1.1 one gives the parent, the
+    # classification, and the counts of subtaxa, without the lists of subtaxa.
+    
+    my %params = ( extids => 'no',
+		   show => $request->v12_taxa_show('class,classext,subcounts,parent') );
+    
+    my $rel = $request->v12_taxa_selection(\%params) or return;
+    
+    foreach my $p ( qw(rank extant depth) )
+    {
+	my $v = $valid->value($p);
+	$params{$p} = $v if defined $v && $v ne '';
+    }
+    
+    # Translate the order. Data1.1 uses only the first term, and sorts by size if
+    # none is given.
+    
+    my ($order) = $request->clean_param_list('order');
+    $order ||= 'size.desc';
+    $order =~ s/^extant_size/extsize/;
+    $params{order} = $order;
+    
+    $request->v12_special_params(\%params);
+    
+    # Run the data1.2 operation, and take over its result. Each record is converted
+    # just before it is output.
+    
+    my $r2 = $request->v12_list_execute('taxa/list.json', \%params) or return;
+    
+    my $entname = $request->has_block('entname');
+    
+    $request->v12_take_result($r2, sub {
+	my ($request, $record) = @_;
+	PB2::CommonData::process_entnames($r2, $record) if $entname;
+	$request->v12_taxon_record($record);
+    });
+    
+    # Data1.1 left the root of the tree ('Life') out of the parents.
+    
+    if ( $rel eq 'all_parents' && ref $request->{main_result} eq 'ARRAY' )
+    {
+	$request->{main_result} = [ grep { ! ($_->{status} && $_->{status} eq 'root') }
+				    @{$request->{main_result}} ];
+    }
+    
+    return 1;
+}
+
+
+# refs_v12 ( )
+# 
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Answer
+# taxa/refs by running the data1.2 operation taxa/refs, then converting each record into
+# the one the data1.1 output blocks expect. This replaces 'list' for taxa/refs.
+
+sub refs_v12 {
+    
+    my ($request) = @_;
+    
+    my $valid = $request->{valid};
+    
+    # The comments are always selected by data1.2 taxa/refs, so 'comments' needs no
+    # data1.2 counterpart.
+    
+    my %SHOW_MAP = ( formatted => 'formatted', both => 'both', ent => 'ent',
+		     entname => 'entname', crmod => 'crmod' );
+    
+    my @show = grep { $_ } map { $SHOW_MAP{$_} } $request->clean_param_list('show');
+    
+    my %params = ( extids => 'no' );
+    $params{show} = join(',', @show) if @show;
+    
+    $request->v12_taxa_selection(\%params) or return;
+    
+    # Translate the kinds of references to select. The data1.1 default is the authority
+    # and classification references. Data1.1 'opinions' are those not used for
+    # classification as well as those that are.
+    
+    my %SELECT_MAP = ( authority => 'auth', classification => 'class', opinions => 'ops',
+		       both => 'auth,class', all => 'auth,class,ops' );
+    
+    my $select = $valid->value('select') || 'both';
+    $params{ref_type} = $SELECT_MAP{$select} || 'auth,class';
+    $params{variant} = 'all' if ($valid->value('spelling') || '') eq 'all';
+    
+    # Translate the filters on references. Data1.2 has no 'primary' (first author only)
+    # for this operation.
+    
+    my %FILTER_MAP = ( author => 'ref_author', year => 'ref_pubyr', pubtitle => 'pub_title' );
+    
+    foreach my $p ( keys %FILTER_MAP )
+    {
+	my $v = $valid->value($p);
+	$params{$FILTER_MAP{$p}} = $v if defined $v && $v ne '';
+    }
+    
+    $request->add_warning("The parameter 'primary' is not supported, and was ignored")
+	if defined $valid->value('primary') && $valid->value('primary') ne '';
+    
+    $request->v12_special_params(\%params);
+    
+    my $r2 = $request->v12_list_execute('taxa/refs.json', \%params) or return;
+    
+    my $entname = $request->has_block('entname');
+    my $comments = $request->has_block('comments');
+    
+    $request->v12_take_result($r2, sub {
+	my ($request, $record) = @_;
+	PB2::CommonData::process_entnames($r2, $record) if $entname;
+	v12_reference_record($record, $comments);
+    });
+    
+    return 1;
+}
+
+
+# v12_reference_record ( record )
+# 
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Convert a
+# raw reference record from data1.2 into the one the data1.1 output blocks expect. The
+# data1.1 block computes 'ref_type' from flags, which are set here from the data1.2
+# codes: A (authority) and V (variant) count as authority, C as classification, U (an
+# opinion not used for classification) as opinion, O as occurrence, P as primary
+# collection reference, and Q as collection reference. If $comments is false, the
+# comments are removed, so that the RIS format does not output them either.
+
+sub v12_reference_record {
+    
+    my ($r, $comments) = @_;
+    
+    my $type = $r->{ref_type} || '';
+    
+    $r->{is_auth} = 1 if $type =~ /[AV]/;
+    $r->{is_class} = 1 if $type =~ /C/;
+    $r->{is_opinion} = 1 if $type =~ /U/;
+    $r->{is_occ} = 1 if $type =~ /O/;
+    $r->{is_primary} = 1 if $type =~ /P/;
+    $r->{is_coll} = 1 if $type =~ /Q/;
+    
+    # Most data1.2 operations call the editors 'r_editor', but taxa/refs uses the data1.1
+    # name. The comments are output only with 'show=comments', which the caller checks.
+    
+    $r->{r_editors} //= $r->{r_editor};
+    delete $r->{r_comments} unless $comments;
+    
+    $r->{authorizer_name} = $r->{authorizer};
+    $r->{enterer_name} = $r->{enterer};
+    $r->{modifier_name} = $r->{modifier};
+    
+    return $r;
+}
+
+
+# auto_v12 ( )
+# 
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Answer
+# taxa/auto by running the data1.2 operation taxa/auto. The records have the same fields,
+# except that data1.1 gives the rank as a name in the pbdb vocabulary.
+
+sub auto_v12 {
+    
+    my ($request) = @_;
+    
+    my %params = ( name => $request->clean_param('name') );
+    
+    $request->v12_special_params(\%params);
+    
+    my $r2 = $request->v12_list_execute('taxa/auto.json', \%params) or return;
+    
+    $request->v12_take_result($r2, sub {
+	my ($request, $record) = @_;
+	$record->{taxon_rank} = $RANK_STRING{$record->{taxon_rank}} // $record->{taxon_rank};
+    });
+    
+    return 1;
+}
+
+
+# thumb_v12 ( )
+# 
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Answer
+# taxa/thumb by running the data1.2 operation taxa/thumb in the same format. The PNG
+# format gives the image itself. An identifier that is not found gives a 404 error with
+# PNG and an empty result with the other formats, as in data1.1.
+
+sub thumb_v12 {
+    
+    my ($request) = @_;
+    
+    my $format = $request->output_format;
+    my %params = ( id => $request->clean_param('id'), extids => 'no' );
+    
+    my $r2 = eval { PB1::Translate::v12_execute($request, "taxa/thumb.$format", \%params) };
+    
+    if ( my $error = $@ )
+    {
+	return if $format ne 'png' && ref $error && $error->{code} && $error->{code} eq '404';
+	die $error;
+    }
+    
+    $request->{main_data} = $r2->{main_data} if defined $r2->{main_data};
+    $request->{main_record} = $r2->{main_record} if $r2->{main_record};
+    
+    if ( my $r = $request->{main_record} )
+    {
+	$r->{type} = 'image';
+    }
+    
+    return 1;
+}
+
+
+# v12_taxa_selection ( params )
+# 
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Translate
+# the data1.1 parameters that select taxa into data1.2 ones, adding them to the hash
+# $params. Return the data1.1 relationship, or nothing if no taxa were specified.
+# 
+# The parameters 'base_name' and 'base_id' imply 'rel=all_children'. With 'rel=self',
+# the default, a name is moved to its current spelling but not to its senior synonym.
+# The parameter 'exact' made no difference in data1.1, so it is ignored. The default
+# status in data1.1 is 'valid'.
+
+sub v12_taxa_selection {
+    
+    my ($request, $params) = @_;
+    
+    my $valid = $request->{valid};
+    
+    my %REL_MAP = ( self => 'current', synonyms => 'synonyms', children => 'children',
+		    all_children => 'all_children', parents => 'parent',
+		    all_parents => 'all_parents', common_ancestor => 'common' );
+    
+    my $rel = $valid->value('rel') || 'self';
+    
+    # The validation turns names and identifiers into lists, which must be passed on as
+    # comma-separated values. A list would be taken as a parameter given several times.
+    
+    my ($name, $id, $base_name, $base_id) =
+	map { ref $_ eq 'ARRAY' ? join(',', @$_) : $_ } map { $valid->value($_) }
+	    qw(name id base_name base_id);
+    
+    if ( defined $base_name && $base_name ne '' )
+    {
+	$params->{base_name} = $base_name;
+	$rel = 'all_children';
+    }
+    
+    elsif ( $base_id )
+    {
+	$params->{base_id} = $base_id;
+	$rel = 'all_children';
+    }
+    
+    elsif ( $rel eq 'all_taxa' )
+    {
+	$params->{all_taxa} = 1;
+    }
+    
+    else
+    {
+	if ( defined $name && $name ne '' )
+	{
+	    $params->{taxon_name} = $name;
+	}
+	
+	elsif ( $id )
+	{
+	    $params->{taxon_id} = $id;
+	}
+	
+	else
+	{
+	    return;
+	}
+	
+	$params->{rel} = $REL_MAP{$rel};
+    }
+    
+    $params->{taxon_status} = $valid->value('status') || 'valid';
+    
+    return $rel;
+}
+
+
+# v12_special_params ( params )
+# 
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Add to the
+# hash $params the special parameters of this request that affect the query: the limit,
+# the offset, and whether to count the records found.
+
+sub v12_special_params {
+    
+    my ($request, $params) = @_;
+    
+    my $limit = $request->result_limit;
+    my $offset = $request->result_offset;
+    
+    $params->{limit} = $limit if defined $limit;
+    $params->{offset} = $offset if $offset;
+    $params->{rowcount} = 1 if $request->display_counts;
+}
+
+
+# v12_list_execute ( path, params )
+# 
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Run the
+# data1.2 operation $path with the parameters $params, and return the data1.2 request.
+# A name that is not found gives an empty result, as in data1.1, rather than an error.
+
+sub v12_list_execute {
+    
+    my ($request, $path, $params) = @_;
+    
+    my $r2 = eval { PB1::Translate::v12_execute($request, $path, $params) };
+    
+    if ( my $error = $@ )
+    {
+	return if ref $error && $error->{code} && $error->{code} eq '404';
+	die $error;
+    }
+    
+    return $r2;
+}
+
+
+# v12_take_result ( r2, convert )
+# 
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Take over
+# the result of the data1.2 request $r2, which may be a list of records or a statement
+# handle that is read while the output is generated. The routine $convert is called on
+# each record just before it is output, as a before_record_hook.
+
+sub v12_take_result {
+    
+    my ($request, $r2, $convert) = @_;
+    
+    $request->{v12_request} = $r2;
+    $request->{main_result} = $r2->{main_result} if $r2->{main_result};
+    $request->{main_sth} = $r2->{main_sth} if $r2->{main_sth};
+    $request->{result_count} = $r2->{result_count} if defined $r2->{result_count};
+    $request->{offset_handled} = 1 if $r2->{offset_handled};
+    $request->{main_sql} = $r2->{main_sql};
+    
+    $request->{hook_enabled}{before_record_hook} = [ $convert ];
 }
 
 

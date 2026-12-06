@@ -308,7 +308,10 @@ unless ( Dancer::config->{no_old_versions} )
 			title => 'Single taxon',
 			usage => [ "taxa/single.json?id=69296&show=attr",
 				   "taxa/single.txt?name=Dascillidae" ],
-			method => 'get',
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'get_v12',
 			allow_format => '+xml',
 			allow_vocab => '+dwc',
 			optional_output => '1.1:taxa:output_map' },
@@ -320,7 +323,10 @@ unless ( Dancer::config->{no_old_versions} )
 			title => 'Lists of taxa',
 			usage => [ "taxa/list.txt?id=69296&rel=all_children&show=ref",
 				   "taxa/list.json?name=Dascillidae&rel=all_parents" ],
-			method => 'list',
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'list_v12',
 			allow_format => '+xml',
 			allow_vocab => '+dwc',
 			optional_output => '1.1:taxa:output_map' },
@@ -332,8 +338,10 @@ unless ( Dancer::config->{no_old_versions} )
 			place => 3,
 			title => 'Bibliographic references for taxa',
 			usage => [ "taxa/refs.ris?base_name=Felidae&textresult" ],
-			method => 'list',
-			arg => 'refs',
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'refs_v12',
 			allow_format => '+ris',
 			default_save_filename => 'pbdb_refs',
 			output => '1.1:refs:basic',
@@ -346,12 +354,19 @@ unless ( Dancer::config->{no_old_versions} )
 		      path => 'occs/taxa',
 		      place => 4 });
     
-    $ds1->define_node({ path => 'taxa/match',
-			method => 'match' });
+    # [Changed by Claude under the guidance of Michael McClennen: data1.1 rework. The
+    # operation taxa/match is no longer available. It was never used, and data1.2 has no
+    # counterpart.]
+    
+    # $ds1->define_node({ path => 'taxa/match',
+    # 			method => 'match' });
     
     $ds1->define_node({ path => 'taxa/auto',
 			place => 5,
-			method => 'auto',
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'auto_v12',
 			title => 'Auto-completion for taxonomic names',
 			usage => [ "taxa/auto.json?name=h. sap&limit=10",
 				   "taxa/auto.json?name=cani&limit=10" ],
@@ -365,8 +380,10 @@ unless ( Dancer::config->{no_old_versions} )
 			title => 'Thumbnail images of lifeforms',
 			usage => [ 'taxa/thumb.png?id=910',
 				   'html:<img src="/data1.1/taxa/thumb.png?id=910">' ],
-			method => 'get_image',
-			arg => 'thumb',
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'thumb_v12',
 			allow_format => '+png',
 			default_save_filename => 'pbdb_image',
 			output => '1.1:taxa:imagedata' },

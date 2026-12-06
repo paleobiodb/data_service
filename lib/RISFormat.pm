@@ -241,8 +241,15 @@ sub emit_record {
 	if $record->{r_al2};
     $output .= $class->ris_other_author_lines('AU', $record->{r_oa})
 	if $record->{r_oa};
-    $output .= $class->ris_other_author_lines('A2', $record->{r_editors})
-	if $record->{r_editors};
+    # [Changed by Claude under the guidance of Michael McClennen: the data1.2 queries
+    # call the editors 'r_editor', so the editors were left out of RIS output except by
+    # taxa/refs. The data1.1 name 'r_editors' is still accepted. A list of names (made
+    # by the data1.2 block 'authorlist') is joined into one string.]
+    
+    my $editors = $record->{r_editor} // $record->{r_editors};
+    $editors = join(', ', @$editors) if ref $editors eq 'ARRAY';
+    
+    $output .= $class->ris_other_author_lines('A2', $editors) if $editors;
     
     $output .= $class->ris_year_line('PY', $pubyr) if $pubyr > 0;
     $output .= $class->emit_line('TI', $reftitle);
