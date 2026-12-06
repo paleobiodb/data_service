@@ -14,6 +14,7 @@ use TableDefs qw($CONTINENT_DATA $COLL_BINS $COUNTRY_MAP);
 use TaxonDefs qw(%TAXON_RANK %RANK_STRING);
 
 use Carp qw(carp croak);
+use PB1::Translate;		# [Added by Claude under the guidance of Michael McClennen]
 
 our (@REQUIRES_ROLE) = qw(PB1::CommonData);
 
@@ -141,6 +142,42 @@ sub initialize {
 
 # Data service operations
 # -----------------------
+
+# get_config_v12 ( )
+# 
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Answer
+# config by running the data1.2 operation config. Data1.1 'show=all' gives the
+# clusters, ranks and continents. The records are copied, because data1.2 keeps them
+# in memory for later requests.
+
+sub get_config_v12 {
+    
+    my ($request) = @_;
+    
+    my %SECTIONS = ( clusters => ['clusters'], ranks => ['ranks'],
+		     continents => ['continents'], all => ['clusters', 'ranks', 'continents'] );
+    
+    my %show;
+    
+    foreach my $v ( $request->clean_param_list('show') )
+    {
+	$show{$_} = 1 foreach @{$SECTIONS{$v} || []};
+    }
+    
+    return unless %show;
+    
+    my %params = ( show => join(',', grep { $show{$_} } qw(clusters ranks continents)) );
+    
+    my $r2 = PB1::Translate::v12_list_execute($request, 'config.json', \%params) or return;
+    
+    # Data1.2 calls the continent code 'cc3'.
+    
+    $request->{main_result} = [ map { { %$_, defined $_->{cc3} ? (continent_code => $_->{cc3}) : () } }
+				@{$r2->{main_result} || []} ];
+    
+    return 1;
+}
+
 
 # get ( )
 # 

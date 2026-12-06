@@ -11,6 +11,7 @@ use strict;
 package PB1::ReferenceData;
 
 use HTTP::Validate qw(:validators);
+use PB1::Translate;		# [Added by Claude under the guidance of Michael McClennen]
 
 our (@REQUIRES_ROLE) = qw(PB1::CommonData);
 
@@ -241,6 +242,74 @@ sub initialize {
 	"the name of the primary author.");
 }
 
+
+
+# get_ref_v12 ( )
+# 
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Answer
+# refs/single by running the data1.2 operation refs/single. An identifier that is not
+# found gives an empty result.
+
+sub get_ref_v12 {
+    
+    my ($request) = @_;
+    
+    my %params = ( extids => 'no', ref_id => $request->clean_param('id') );
+    
+    PB1::Translate::v12_refs_params($request, \%params);
+    
+    my $r2 = PB1::Translate::v12_list_execute($request, 'refs/single.json', \%params) or return;
+    
+    if ( my $r = $r2->{main_record} )
+    {
+	PB2::CommonData::process_entnames($r2, $r) if $request->has_block('entname');
+	$request->{main_record} =
+	    PB1::Translate::v12_reference_record($r, $request->has_block('comments'));
+    }
+    
+    return 1;
+}
+
+
+# list_refs_v12 ( )
+# 
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Answer
+# refs/list by running the data1.2 operation refs/list. Data1.1 sorted the references by
+# first author unless another order was given.
+
+sub list_refs_v12 {
+    
+    my ($request) = @_;
+    
+    my $valid = $request->{valid};
+    my %params = ( extids => 'no' );
+    
+    my @ids = $request->clean_param_list('id');
+    $params{ref_id} = join(',', @ids) if @ids;
+    
+    PB1::Translate::v12_refs_params($request, \%params);
+    
+    foreach my $p ( qw(created_before created_after modified_before modified_after
+		       authorized_by entered_by modified_by touched_by) )
+    {
+	my $v = $valid->value($p);
+	next unless defined $v && $v ne '';
+	$v = join(',', @$v) if ref $v eq 'ARRAY';
+	$v =~ s/^'(.*)'$/$1/;
+	$params{"refs_$p"} = $v;
+    }
+    
+    my @order = map { s/^year/pubyr/r } $request->clean_param_list('order');
+    $params{order} = @order ? join(',', @order) : 'author';
+    
+    PB1::Translate::v12_special_params($request, \%params);
+    
+    my $r2 = PB1::Translate::v12_list_execute($request, 'refs/list.json', \%params) or return;
+    
+    PB1::Translate::v12_take_refs($request, $r2);
+    
+    return 1;
+}
 
 
 # get ( )

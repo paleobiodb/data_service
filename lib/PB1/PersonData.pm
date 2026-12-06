@@ -14,6 +14,7 @@ package PB1::PersonData;
 use HTTP::Validate qw(:validators);
 
 use Carp qw(carp croak);
+use PB1::Translate;		# [Added by Claude under the guidance of Michael McClennen]
 
 our (@REQUIRES_ROLE) = qw(PB1::CommonData);
 
@@ -62,6 +63,78 @@ sub initialize {
 	{ allow => '1.1:special_params' });
 }
     
+
+# get_person_v12 ( )
+# 
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Answer
+# people/single by running the data1.2 operation people/single. An identifier that is
+# not found gives an empty result.
+
+sub get_person_v12 {
+    
+    my ($request) = @_;
+    
+    my %params = ( extids => 'no', id => $request->clean_param('id') );
+    
+    my $r2 = PB1::Translate::v12_list_execute($request, 'people/single.json', \%params)
+	or return;
+    
+    $request->{main_record} = v12_person_record($r2->{main_record}) if $r2->{main_record};
+    
+    return 1;
+}
+
+
+# list_people_v12 ( )
+# 
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Answer
+# people/list by running the data1.2 operation people/list.
+
+sub list_people_v12 {
+    
+    my ($request) = @_;
+    
+    my %params = ( extids => 'no' );
+    
+    my $name = $request->clean_param('name');
+    
+    if ( defined $name && $name ne '' )
+    {
+	$params{name} = $name;
+    }
+    
+    else
+    {
+	$params{all_records} = 1;
+    }
+    
+    PB1::Translate::v12_special_params($request, \%params);
+    
+    my $r2 = PB1::Translate::v12_list_execute($request, 'people/list.json', \%params) or return;
+    
+    PB1::Translate::v12_take_result($request, $r2, sub {
+	my ($request, $record) = @_;
+	v12_person_record($record);
+    });
+    
+    return 1;
+}
+
+
+# v12_person_record ( record )
+# 
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Convert a
+# data1.2 person record into the one the data1.1 output block expects.
+
+sub v12_person_record {
+    
+    my ($r) = @_;
+    
+    $r->{name} //= $r->{real_name};
+    
+    return $r;
+}
+
 
 # get ( )
 # 

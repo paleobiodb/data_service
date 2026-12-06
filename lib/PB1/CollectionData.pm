@@ -2255,6 +2255,102 @@ sub summary_colls_v12 {
 }
 
 
+# strata_v12 ( arg )
+# 
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Answer
+# strata/list and strata/auto (with $arg 'auto'). Data1.1 gave one record for each
+# group, formation and member name of the selected collections, with the number of
+# collections and occurrences, filtered by name (matched as with SQL LIKE, as a prefix
+# for strata/auto) and rank, and sorted by name. Data1.2 strata/list gives a record for
+# each combination of formation, member and country, so its records are grouped here.
+# The counts add up to those of data1.1.
+
+sub strata_v12 {
+    
+    my ($request, $arg) = @_;
+    
+    my $name = $request->clean_param('name');
+    my $rank = $request->clean_param('rank');
+    
+    $name .= '%' if defined $name && $name ne '' && defined $arg && $arg eq 'auto';
+    
+    my %params = ( extids => 'no', limit => 'all' );
+    
+    $params{name} = $name if defined $name && $name ne '';
+    
+    foreach my $p ( qw(lngmin lngmax latmin latmax loc) )
+    {
+	my $v = $request->clean_param($p);
+	$params{$p} = $v if defined $v && $v ne '';
+    }
+    
+    $params{all_records} = 1 unless grep { defined $params{$_} } qw(name lngmin latmin loc);
+    
+    my $r2 = PB1::Translate::v12_list_execute($request, 'strata/list.json', \%params) or return;
+    
+    my @rows = @{$r2->{main_result} || []};
+    
+    if ( my $sth = $r2->{main_sth} )
+    {
+	while ( my $r = $sth->fetchrow_hashref )
+	{
+	    push @rows, $r;
+	}
+    }
+    
+    # Group the rows by rank and name. As in the data1.1 SQL, names that differ only in
+    # case are the same stratum. Its name is the spelling used by the most collections
+    # (the data1.1 SQL took whichever it found first).
+    
+    my (%strata, %spelling);
+    
+    foreach my $r ( @rows )
+    {
+	foreach my $s ( [ 'group', $r->{grp} ], [ 'formation', $r->{formation} ],
+			[ 'member', $r->{member} ] )
+	{
+	    my ($srank, $sname) = @$s;
+	    next unless defined $sname && $sname ne '';
+	    
+	    my $key = "$srank\t" . lc $sname;
+	    
+	    my $stratum = $strata{$key} ||= { record_type => 'stratum', rank => $srank,
+					      n_colls => 0, n_occs => 0 };
+	    
+	    $stratum->{n_colls} += $r->{n_colls} || 0;
+	    $stratum->{n_occs} += $r->{n_occs} || 0;
+	    $spelling{$key}{$sname} += $r->{n_colls} || 0;
+	}
+    }
+    
+    foreach my $key ( keys %strata )
+    {
+	my $s = $spelling{$key};
+	($strata{$key}{name}) = sort { $s->{$b} <=> $s->{$a} || $a cmp $b } keys %$s;
+    }
+    
+    # Filter them by name and rank, as data1.1 did, and sort them by name. SQL LIKE is
+    # case-insensitive, and its wildcards are % and _.
+    
+    my $pattern;
+    
+    if ( defined $name && $name ne '' )
+    {
+	my $re = join('', map { $_ eq '%' ? '.*' : $_ eq '_' ? '.' : quotemeta($_) }
+		      split /([%_])/, $name);
+	$pattern = qr{^$re$}i;
+    }
+    
+    my @result = sort { lc $a->{name} cmp lc $b->{name} || $a->{rank} cmp $b->{rank} }
+	grep { (! $pattern || $_->{name} =~ $pattern) && (! $rank || $_->{rank} eq $rank) }
+	    values %strata;
+    
+    $request->{main_result} = \@result;
+    
+    return 1;
+}
+
+
 # v12_colls_show ( )
 # 
 # [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Translate

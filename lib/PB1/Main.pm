@@ -128,7 +128,10 @@ unless ( Dancer::config->{no_old_versions} )
 			usage => [ "config.json?show=all",
 				   "config.txt?show=clusters" ],
 			role => 'PB1::ConfigData',
-			method => 'get',
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'get_config_v12',
 			optional_output => '1.1:config:get_map' },
 	"This class provides information about the structure, encoding and organization",
 	"of the information in the database. It is designed to enable the easy",
@@ -295,7 +298,10 @@ unless ( Dancer::config->{no_old_versions} )
 			place => 1,
 			title => 'Lists of geological strata',
 			usage => [ "strata/list.txt?lngmin=0&lngmax=15&latmin=0&latmax=15&rank=formation" ],
-			method => 'strata',
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'strata_v12',
 			output => '1.1:colls:strata' },
 	"This path returns information about geological strata selected by name, rank,",
 	"and/or geographic location.");
@@ -304,7 +310,10 @@ unless ( Dancer::config->{no_old_versions} )
 			place => 2,
 			title => 'Auto-completion for geological strata',
 			usage => [ "strata/auto.json?name=aba&limit=10" ],
-			method => 'strata',
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'strata_v12',
 			arg => 'auto',
 			output => '1.1:colls:strata' },
 	"This path returns a list of geological strata from the database that match the given",
@@ -454,14 +463,20 @@ unless ( Dancer::config->{no_old_versions} )
 			place => 1,
 			title => 'Single geological time interval',
 			usage => "intervals/single.json?id=16",
-			method => 'get' },
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'get_interval_v12' },
 	"This path returns information about a single interval, selected by identifier.");
     
     $ds1->define_node({ path => 'intervals/list',
 			place => 2,
 			title => 'Lists of geological time intervals',
 			usage => "intervals/list.txt?scale=1",
-			method => 'list' },
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'list_intervals_v12' },
 	"This path returns information about multiple intervals, selected according to",
 	"the parameters you provide.");
     
@@ -483,14 +498,20 @@ unless ( Dancer::config->{no_old_versions} )
 			place => 1,
 			title => 'Single geological time scale',
 			usage => "scales/single.json?id=1",
-			method => 'list_scales' },
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'list_scales_v12' },
 	"This path information about a single time scale, selected by identifier.");
     
     $ds1->define_node({ path => 'scales/list',
 			place => 2,
 			title => 'Lists of geological time scales',
 			usage => "scales/list.json",
-			method => 'list_scales' },
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'list_scales_v12' },
 	"This path returns information about multiple time scales.  To get a list of all of the available",
 	"scales, use this path with no parameters.");
 
@@ -504,10 +525,16 @@ unless ( Dancer::config->{no_old_versions} )
 			output => '1.1:people:basic' });
     
     $ds1->define_node({ path => 'people/single', 
-			method => 'get' });
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'get_person_v12' });
     
     $ds1->define_node({ path => 'people/list',
-			method => 'list' });
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'list_people_v12' });
 
     
     # Bibliographic References
@@ -528,7 +555,10 @@ unless ( Dancer::config->{no_old_versions} )
 			place => 1,
 			title => 'Single bibliographic reference',
 			usage => "refs/single.json?id=6930&show=both",
-			method => 'get' },
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'get_ref_v12' },
 	"This path returns information about a single bibliographic reference,",
 	"selected by its identifier");
     
@@ -536,7 +566,10 @@ unless ( Dancer::config->{no_old_versions} )
 			place => 2,
 			title => 'Lists of bibliographic references',
 			usage => "refs/list.txt?author=Sepkoski",
-			method => 'list' },
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'list_refs_v12' },
 	"This path returns information about lists of bibliographic references,",
 	"selected according to the parameters you provide");
     

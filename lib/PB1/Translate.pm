@@ -160,9 +160,12 @@ sub v12_list_execute {
     
     my $r2 = eval { v12_execute($request, $path, $params) };
     
+    # A 404 error may be an exception object or a plain string such as "404\n".
+    
     if ( my $error = $@ )
     {
 	return if ref $error && $error->{code} && $error->{code} eq '404';
+	return if ! ref $error && $error =~ /^404\b/;
 	die $error;
     }
     
