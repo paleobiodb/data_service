@@ -19,7 +19,7 @@ use strict;
 
 use feature 'unicode_strings';
 
-use Test::More tests => 13;
+use Test::More tests => 14;
 
 use lib qw(lib ../lib t);
 
@@ -63,8 +63,9 @@ my @WILDCARDS = ( [ 'T. rex', qr{^T\w+ rex$} ], [ 'Pant%rinae', qr{^Pant.*rinae$
 
 my %BLOCK_FIELDS = ( attr => ['att'], app => ['fea', 'fla', 'lea', 'lla'],
 		     common => ['nm2'], parent => ['prl'], immparent => ['prl'],
-		     size => ['siz', 'exs'], class => ['phl', 'cll', 'odl', 'fml', 'gnl'],
-		     classext => ['phl', 'phn', 'cll', 'cln', 'odl', 'odn', 'fml', 'fmn'],
+		     size => ['siz', 'exs'], class => ['kgl', 'phl', 'cll', 'odl', 'fml', 'gnl'],
+		     classext => ['kgl', 'kgn', 'phl', 'phn', 'cll', 'cln', 'odl', 'odn', 'fml',
+				  'fmn'],
 		     genus => ['gnl'], ecospace => ['jev', 'jmo'], ttaph => ['jco'],
 		     pages => ['pag'], locality => ['tlo'], type => ['tppr'],
 		     seq => ['lsq', 'rsq'], img => ['img'], ref => ['ref'],
@@ -340,6 +341,19 @@ subtest 'nav block' => sub {
     
     return unless $r->{oid};
     
+    # The kingdom is output by both 'nav' and 'class', but must appear only once.
+    # [Added by Claude under the guidance of Michael McClennen.]
+    
+    my $both = $T->fetch_url("/taxa/single.json?name=$FAMILY&show=nav,classext",
+			     "show=nav,classext: response OK");
+    
+    my $content = $both ? $both->content : '';
+    my $n_kgl = () = $content =~ /"kgl":/g;
+    my $n_kgn = () = $content =~ /"kgn":/g;
+    
+    ok( $n_kgl == 1 && $n_kgn == 1, "with 'class', the kingdom appears once" ) ||
+	diag("    found 'kgl' $n_kgl times and 'kgn' $n_kgn times");
+    
     my $c = fetch_one("/taxa/single.json?name=$FAMILY&show=classext", "show=classext");
     my $ip = fetch_one("/taxa/list.json?name=$FAMILY&rel=immpar", "rel=immpar");
     my $sp = fetch_one("/taxa/list.json?name=$FAMILY&rel=senpar", "rel=senpar");
@@ -381,6 +395,44 @@ subtest 'nav block' => sub {
 	
 	ok( ! @bad, "the records in '$key' are complete" ) ||
 	    diag("    for example '" . ($bad[0]{oid} // '') . "'");
+    }
+};
+
+
+# Check the lists of subtaxa in the block 'nav': each list must contain only accepted
+# names of the proper rank. [Added by Claude under the guidance of Michael McClennen:
+# junior synonyms were listed as subtaxa, and the list of phyla was always empty.]
+
+subtest 'nav lists' => sub {
+    
+    # For each taxon, the lists to check, with the relationship and rank that select
+    # the names that may appear in each.
+    
+    my @CHECKS = ( [ 'Metazoa', 'phs', 'all_children', 'phylum' ],
+		   [ 'Metazoa', 'chl', 'children', '' ],
+		   [ 'Canis', 'chl', 'children', '' ],
+		   [ 'Canis', 'sps', 'all_children', 'species' ] );
+    
+    foreach my $check ( @CHECKS )
+    {
+	my ($name, $key, $rel, $rank) = @$check;
+	
+	my $r = fetch_one("/taxa/single.json?name=$name&show=nav", "$name show=nav");
+	
+	next unless ok( ref $r->{$key} eq 'ARRAY' && @{$r->{$key}},
+			"$name: nav has a nonempty list '$key'" );
+	
+	my $rank_param = $rank ? "&rank=$rank" : '';
+	
+	my @accepted = $T->fetch_records("/taxa/list.json?name=$name&rel=$rel$rank_param" .
+					 "&taxon_status=accepted", "$name rel=$rel");
+	
+	my %accepted = map { $_->{nam} => 1 } @accepted;
+	
+	my @bad = grep { ! $accepted{$_->{nam}} } @{$r->{$key}};
+	
+	ok( ! @bad, "$name: the names in '$key' are accepted names of the proper rank" ) ||
+	    diag("    for example '$bad[0]{nam}'");
     }
 };
 

@@ -20,7 +20,7 @@ use strict;
 use feature 'unicode_strings';
 use feature 'fc';
 
-use Test::More tests => 20;
+use Test::More tests => 21;
 
 use List::Util qw(uniq);
 
@@ -868,3 +868,23 @@ subtest 'empty result' => sub {
     is( scalar(@r), 0, "an author with no references gives none" );
     $T->ok_response_code('200', "and a 200 response");
 };
+
+
+# Check that the editors of references are output in RIS. [Added by Claude under the
+# guidance of Michael McClennen: the RIS format read 'r_editors', while the queries call
+# them 'r_editor', so the editors were left out.]
+
+subtest 'ris editors' => sub {
+    
+    my $url = "refs/list.%s?ref_author=Werdelin&ref_pubyr=2010";
+    
+    my @r = $T->fetch_records("/" . sprintf($url, 'json'), "json");
+    
+    ok( grep( { $_->{eds} } @r ), "json: some references have editors" ) || return;
+    
+    my $response = $T->fetch_url("/" . sprintf($url, 'ris'), "ris");
+    my $body = $response ? $response->decoded_content : '';
+    
+    ok( $body =~ /^A2  - /m, "ris: the editors are given" );
+};
+
