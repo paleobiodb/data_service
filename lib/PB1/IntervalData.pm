@@ -2,7 +2,10 @@
 # IntervalQuery
 # 
 # A class that returns information from the PaleoDB database about time intervals.
-# This is a subclass of PBDataQuery.
+# 
+# [Changed by Claude under the guidance of Michael McClennen: data1.1 rework. The
+# operations run the data1.2 code, so the old query code and the commented-out code
+# were removed.]
 # 
 # Author: Michael McClennen
 
@@ -12,7 +15,6 @@ package PB1::IntervalData;
 
 use HTTP::Validate qw(:validators);
 use Carp qw(carp croak);
-use TableDefs qw($INTERVAL_DATA $INTERVAL_MAP $SCALE_DATA $SCALE_MAP $SCALE_LEVEL_DATA);
 use PB1::Translate;		# [Added by Claude under the guidance of Michael McClennen]
 
 our (@REQUIRES_ROLE) = qw(PB1::CommonData);
@@ -61,7 +63,6 @@ sub initialize {
 	    "The late age boundary of this interval (in Ma)",
 	{ output => 'early_age', com_name => 'eag' },
 	    "The early age boundary of this interval (in Ma)",
-	# { set => 'reference_no', append => 1 },
 	{ output => 'reference_no', com_name => 'rid', text_join => ', ', show_as_list => 1 },
 	    "The identifier(s) of the references from which this data was entered");
     
@@ -89,7 +90,6 @@ sub initialize {
 	    "The early bound of this time scale, in Ma",
 	{ output => 'late_age', com_name => 'lag' },
 	    "The late bound of this time scale, in Ma",
-	# { set => 'reference_no', append => 1 },
 	{ output => 'reference_no', com_name => 'rid', show_as_list => 1 },
 	    "The identifier(s) of the references from which this data was entered");
     
@@ -324,340 +324,5 @@ sub v12_interval_record {
     return $r;
 }
 
-
-# get ( )
-# 
-# Query for all relevant information about the interval specified by the
-# 'id' parameter.  Returns true if the query succeeded, false otherwise.
-
-sub get {
-
-    my ($request) = @_;
-    
-    # Get a database handle by which we can make queries.
-    
-    my $dbh = $request->get_connection;
-    
-    # Make sure we have a valid id number.
-    
-    my $id = $request->clean_param('id');
-    
-    die "Bad identifier '$id'" unless defined $id and $id =~ /^\d+$/;
-    
-    # Determine which fields and tables are needed to display the requested
-    # information.
-    
-    $request->substitute_select( mt => 'i' );
-    
-    my $fields = $request->select_string;
-    
-    # Determine the necessary joins.
-    
-    my ($join_list) = $request->generateJoinList('i', $request->{select_tables});
-    
-    # Generate the main query.
-    
-    $request->{main_sql} = "
-	SELECT $fields
-	FROM $INTERVAL_DATA as i LEFT JOIN $SCALE_MAP as sm using (interval_no)
-		$join_list
-        WHERE i.interval_no = $id
-	GROUP BY i.interval_no";
-    
-    print STDERR $request->{main_sql} . "\n\n" if $request->debug;
-    
-    $request->{main_record} = $dbh->selectrow_hashref($request->{main_sql});
-    
-    # If we were asked to get the count, then do so
-    
-    $request->sql_count_rows;
-    
-    return 1;
-}
-
-
-# list ( )
-# 
-# Query the database for basic info about all specified intervals.
-# 
-# Returns true if the fetch succeeded, false if an error occurred.
-
-sub list {
-
-    my ($request) = @_;
-    
-    # Get a database handle by which we can make queries.
-    
-    my $dbh = $request->get_connection;
-    
-    # If we were asked for a hierarchy, indicate that we will need to process
-    # the result set before sending it.
-    
-    $request->{process_resultset} = \&generateHierarchy if 
-	defined $request->{op} && $request->{op} eq 'hierarchy';
-    
-    # Construct a list of filter expressions that must be added to the query
-    # in order to select the proper result set.
-    
-    my @filters;
-    
-    my @scale_ids = $request->clean_param_list('scale_id');
-    
-    if ( @scale_ids )
-    {
-	my $filter_string = join(',', @scale_ids);
-	
-	if ( $filter_string !~ /all/ )
-	{
-	    push @filters, "sm.scale_no in ($filter_string)";
-	}
-	
-	else
-	{
-	    push @filters, "sm.scale_no is not null";
-	}
-    }
-    
-    if ( my $min_ma = $request->clean_param('min_ma') )
-    {
-	$min_ma += 0;
-	push @filters, "i.late_age >= $min_ma" if $min_ma > 0;
-    }
-    
-    if ( my $max_ma = $request->clean_param('max_ma') )
-    {
-	$max_ma += 0;
-	push @filters, "i.early_age <= $max_ma" if $max_ma > 0;
-    }
-    
-    my @interval_ids = $request->clean_param_list('id');
-    
-    if ( @interval_ids )
-    {
-	my $filter_string = join(',', @interval_ids);
-	$filter_string = '-1' unless $filter_string;
-	
-	push @filters, "i.interval_no in ($filter_string)";
-    }
-    
-    push @filters, "1=1" unless @filters;
-    
-    # Get the results in the specified order
-    
-    my $order = $request->clean_param('order');
-    
-    my $order_expr = defined $order && $order eq 'younger' ?
-	"ORDER BY i.late_age, sm.scale_no, sm.scale_level" :
-	    "ORDER BY i.early_age desc, sm.scale_no, sm.scale_level";
-    
-    # Determine which fields and tables are needed to display the requested
-    # information.
-    
-    $request->substitute_select( mt => 'i' );
-    
-    my $fields = $request->select_string;
-    
-    # Determine the necessary joins.
-    
-    my ($join_list) = $request->generateJoinList('i', $request->{select_tables});
-    
-    # If a query limit has been specified, modify the query accordingly.
-    # If we were asked to count rows, modify the query accordingly
-    
-    my $limit = $request->sql_limit_clause(1);    
-    my $calc = $request->sql_count_clause;
-    
-    # Generate the main query.
-    
-    my $filter_string = join(' and ', @filters);
-    
-    $request->{main_sql} = "
-	SELECT $calc $fields
-	FROM $INTERVAL_DATA as i LEFT JOIN $SCALE_MAP as sm using (interval_no)
-		$join_list
-	WHERE $filter_string
-	$order_expr
-	$limit";
-    
-    print STDERR $request->{main_sql} . "\n\n" if $request->debug;
-    
-    # Then prepare and execute the main query.
-    
-    $request->{main_sth} = $dbh->prepare($request->{main_sql});
-    $request->{main_sth}->execute();
-    
-    # If we were asked to get the count, then do so
-    
-    $request->sql_count_rows;
-        
-    return 1;
-}
-
-
-# list_scales ( )
-# 
-# Query the database for time scales.
-
-sub list_scales {
-    
-    my ($request) = @_;
-    
-    # Get a database handle by which we can make queries.
-    
-    my $dbh = $request->get_connection;
-    my @filters;
-    
-    # Get the list of database fields.
-    
-    $request->substitute_select( mt => 'sc' );
-    
-    my $fields = $request->select_string;
-    
-    # Construct the list of filter expressions.
-    
-    if ( my @id_list = $request->clean_param_list('id') )
-    {
-	my $id_list = join(',', @id_list);
-	push @filters, "scale_no in ($id_list)";
-    }
-    
-    push @filters, "1=1" unless @filters;
-    
-    # If a query limit has been specified, modify the query accordingly.
-    # If we were asked to count rows, modify the query accordingly
-    
-    my $limit = $request->sql_limit_clause(1);    
-    my $calc = $request->sql_count_clause;
-    my $order_expr = '';
-    
-    # Generate the main query.
-    
-    my $filter_string = join(' and ', @filters);
-    
-    $request->{main_sql} = "
-	SELECT $calc $fields
-	FROM $SCALE_DATA as sc LEFT JOIN $SCALE_LEVEL_DATA as sl using (scale_no)
-	WHERE $filter_string ORDER BY scale_no, scale_level
-	$limit";
-    
-    print STDERR $request->{main_sql} . "\n\n" if $request->debug;
-    
-    # Then prepare and execute the main query.
-    
-    my $sth = $dbh->prepare($request->{main_sql});
-    $sth->execute();
-    
-    # If the result is to be returned in JSON format, we need to reorganize it:
-    
-    my (@scales, %scale);
-    
-    if ( $request->output_format eq 'json' )
-    {
-	while ( my $row = $sth->fetchrow_hashref() )
-	{
-	    my $scale_no = $row->{scale_no};
-	    
-	    unless ( $scale{$scale_no} )
-	    {
-		$row->{level_list} = [];
-		$scale{$scale_no} = $row;
-		push @scales, $row;
-	    }
-	    
-	    push @{$scale{$scale_no}{level_list}}, { scale_level => $row->{scale_level},
-						     level_name => $row->{level_name} };
-	}
-	
-	$request->{main_result} = \@scales;
-    }
-    
-    # Otherwise we can just return the statement handle and let the data
-    # service code do the rest.
-    
-    else
-    {
-	$request->{main_sth} = $sth;
-    }
-    
-    # If we were asked to get the count, then do so
-    
-    $request->sql_count_rows;
-}
-
-
-# generateJoinList ( tables )
-# 
-# Generate the actual join string indicated by the table hash.
-
-sub generateJoinList {
-
-    my ($request, $mt, $tables) = @_;
-    
-    my $join_list = '';
-    
-    # Return an empty string unless we actually have some joins to make
-    
-    return $join_list unless ref $tables eq 'HASH' and %$tables;
-    
-    # Create the necessary join expressions.
-    
-    $join_list .= "LEFT JOIN refs as r on r.reference_no = $mt.reference_no\n" 
-	if $tables->{r};
-    
-    return $join_list;
-}
-
-
-# generateHierarchy ( rows )
-# 
-# Arrange the rows into a hierarchy.  This is only called on requests
-# which use the 'hierarchy' route.
-
-sub generateHierarchy {
-
-    my ($request, $rowref) = @_;
-    
-    return $rowref unless $request->output_format eq 'json';
-    
-    my @toplevel = ();
-    my %row = ();
-    
-    foreach my $r ( @$rowref )
-    {
-	$r->{hier_child} ||= [];
-	$row{$r->{interval_no}} = $r;
-	
-	if ( $r->{scale_level} == 1 )
-	{
-	    push @toplevel, $r;
-	}
-	
-	else
-	{
-	    my $parent_no = $r->{parent_no};
-	    $row{$parent_no}{hier_child} ||= [];
-	    push @{$row{$parent_no}{hier_child}}, $r;
-	}
-    }
-    
-    return \@toplevel;
-}
-
-
-# initOutput ( )
-# 
-# This routine is used in case we are generating hierarchical output, setting
-# up the necessary data structures to do so.  If we are just generating a
-# list, this is irrelevant but harmless.
-
-sub initOutput {
-
-    my ($self) = @_;
-    
-    $self->{tree_stack} = [];
-    $self->{comma_stack} = [];
-    
-    return;
-}
 
 1;

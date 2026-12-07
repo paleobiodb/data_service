@@ -391,9 +391,6 @@ unless ( Dancer::config->{no_old_versions} )
     # operation taxa/match is no longer available. It was never used, and data1.2 has no
     # counterpart.]
     
-    # $ds1->define_node({ path => 'taxa/match',
-    # 			method => 'match' });
-    
     $ds1->define_node({ path => 'taxa/auto',
 			place => 5,
 			# [Changed by Claude under the guidance of Michael
@@ -425,26 +422,8 @@ unless ( Dancer::config->{no_old_versions} )
 	"You can get the image identifiers by including C<$show=img> with any taxonomic",
 	"name query.");
     
-    # $ds1->define_node({ path => 'taxa/icon',
-    # 			place => 7,
-    # 			title => 'Icon images of lifeforms',
-    # 			usage => [ 'taxa/icon.png?id=910', 
-    # 				   'html:<img src="/data1.1/taxa/icon.png?id=910">' ],
-    # 			method => 'get_image',
-    # 			arg => 'icon',
-    # 			allow_format => '+png',
-    # 			default_save_filename => 'pbdb_image',
-    # 			output => '1.1:taxa:imagedata' },
-    # 	"This path returns an image to represent the specified taxon.",
-    # 	"These 32x32 icon (blue silhouette) images are sourced from L<http://phylopic.org/>.",
-    # 	"You can get the image identifiers by including C<$show=img> with any taxonomic",
-    # 	"name query.");
-    
-    # $ds1->define_node({ path => 'taxa/list_images',
-    # 			title => 'List the available images of lifeforms',
-    # 			output => '1.1:taxa:imagedata',
-    # 			method => 'list_images' });
-    
+    # [Changed by Claude under the guidance of Michael McClennen: data1.1 rework. The
+    # commented-out definitions of taxa/icon and taxa/list_images were removed.]
     
 # Time scales and intervals.  These paths are used to fetch information about
 # geological time scales and time intervals known to the database.

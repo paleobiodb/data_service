@@ -4,14 +4,16 @@
 # A classs that returns information from the PaleoDB database about the
 # values necessary to properly handle the data returned by other queries.
 # 
+# [Changed by Claude under the guidance of Michael McClennen: data1.1 rework. The
+# operation runs the data1.2 code, so the old query code was removed.]
+# 
 # Author: Michael McClennen
 
 package PB1::ConfigData;
 
 use strict;
 
-use TableDefs qw($CONTINENT_DATA $COLL_BINS $COUNTRY_MAP);
-use TaxonDefs qw(%TAXON_RANK %RANK_STRING);
+use TableDefs qw($CONTINENT_DATA $COUNTRY_MAP);
 
 use Carp qw(carp croak);
 use PB1::Translate;		# [Added by Claude under the guidance of Michael McClennen]
@@ -23,7 +25,7 @@ use Moo::Role;
 
 # Variables to store the configuration information.
 
-our ($BINS, $RANKS, $CONTINENTS, $COUNTRIES);
+our ($CONTINENTS, $COUNTRIES);
 
 
 # Initialization
@@ -105,28 +107,10 @@ sub initialize {
     
     # Now gather the information that will be reported by this module.  It
     # won't change, so for the sake of efficiency we get it once at startup.
-    
-    # Get the list of geographical cluster data from the $COLL_BINS table.
+    # [Changed by Claude under the guidance of Michael McClennen: data1.1 rework. Only
+    # the continents and countries are still needed, by PB1::CollectionData.]
     
     my $dbh = $ds->get_connection;
-    
-    my $sql = "
-	SELECT b.bin_level as cluster_level, count(*) as count, max(n_colls) as max_colls, max(n_occs) as max_occs, 
-		(SELECT 360.0/n_colls FROM $COLL_BINS as x
-		 WHERE bin_level = b.bin_level and interval_no = 999999) as degrees
-	FROM $COLL_BINS as b where interval_no = 0 GROUP BY bin_level";
-    
-    $BINS = $dbh->selectall_arrayref($sql, { Slice => {} });
-    
-    # Get the list of taxonomic ranks from the module TaxonDefs.pm.
-    
-    $RANKS = [];
-    
-    foreach my $r ($TAXON_RANK{min}..$TAXON_RANK{max})
-    {
-	next unless exists $RANK_STRING{$r};
-	push @$RANKS, { rank_code => $r, taxonomic_rank => $RANK_STRING{$r} };
-    }
     
     # Get the list of continents from the database.
     
@@ -176,30 +160,6 @@ sub get_config_v12 {
 				@{$r2->{main_result} || []} ];
     
     return 1;
-}
-
-
-# get ( )
-# 
-# Return configuration information.
-
-sub get {
-
-    my ($request) = @_;
-    
-    my $show_all; $show_all = 1 if $request->has_block('all');
-    my @result;
-    
-    push @result, @$BINS if $request->has_block('clusters') or $show_all;
-    push @result, @$RANKS if $request->has_block('ranks') or $show_all;
-    push @result, @$CONTINENTS if $request->has_block('continents') or $show_all;
-    
-    if ( my $offset = $request->result_offset(1) )
-    {
-    	splice(@result, 0, $offset);
-    }
-    
-    $request->list_result(@result);
 }
 
 
