@@ -128,7 +128,10 @@ unless ( Dancer::config->{no_old_versions} )
 			usage => [ "config.json?show=all",
 				   "config.txt?show=clusters" ],
 			role => 'PB1::ConfigData',
-			method => 'get',
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'get_config_v12',
 			optional_output => '1.1:config:get_map' },
 	"This class provides information about the structure, encoding and organization",
 	"of the information in the database. It is designed to enable the easy",
@@ -151,7 +154,10 @@ unless ( Dancer::config->{no_old_versions} )
 			place => 1,
 			usage => [ "/occs/single.json?id=1001&show=loc", 
 				   "/occs/single.txt?id=1001&show=loc,crmod" ],
-			method => 'get',
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'get_occs_v12',
 			post_configure_hook => 'prune_field_list',
 			output => '1.1:occs:basic',
 			optional_output => '1.1:occs:basic_map',
@@ -163,7 +169,10 @@ unless ( Dancer::config->{no_old_versions} )
     $ds1->define_node({ path => 'occs/list',
 			place => 2,
 			usage => [ "/occs/list.txt?base_name=Cetacea&interval=Miocene&show=loc,time" ],
-			method => 'list',
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'list_occs_v12',
 			post_configure_hook => 'prune_field_list',
 			output => '1.1:occs:basic',
 			optional_output => '1.1:occs:basic_map',
@@ -175,7 +184,10 @@ unless ( Dancer::config->{no_old_versions} )
     $ds1->define_node({ path => 'occs/refs',
 			place => 3,
 			usage => [ "/occs/refs.ris?base_name=Cetacea&interval=Miocene&textresult" ],
-			method => 'refs',
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'refs_occs_v12',
 			allow_format => '+ris,-xml',
 			output => '1.1:refs:basic',
 			optional_output => '1.1:refs:output_map',
@@ -188,7 +200,10 @@ unless ( Dancer::config->{no_old_versions} )
     $ds1->define_node({ path => 'occs/taxa',
 			place => 4,
 			usage => [ "/occs/taxa.txt?base_name=Cetacea&interval=Miocene" ],
-			method => 'taxa',
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'taxa_occs_v12',
 			output => '1.1:taxa:basic',
 			optional_output => '1.1:taxa:output_map',
 			default_save_filename => 'pbdb_taxa',
@@ -214,7 +229,10 @@ unless ( Dancer::config->{no_old_versions} )
 			title => 'Single fossil collection',
 			usage => [ "colls/single.json?id=50068&show=loc,time" ],
 			post_configure_hook => 'prune_field_list',
-			method => 'get',
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'get_colls_v12',
 			output => '1.1:colls:basic',
 			optional_output => '1.1:colls:basic_map' },
 	"This path returns information about a single collection, selected by its identifier.");
@@ -224,7 +242,10 @@ unless ( Dancer::config->{no_old_versions} )
 			title => 'Lists of fossil collections',
 			usage => [ "colls/list.txt?base_name=Cetacea&interval=Miocene&show=ref,loc,time" ],
 			post_configure_hook => 'prune_field_list',
-			method => 'list',
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'list_colls_v12',
 			output => '1.1:colls:basic',
 			optional_output => '1.1:colls:basic_map' },
 	"This path returns information about multiple collections, selected according to the",
@@ -235,7 +256,10 @@ unless ( Dancer::config->{no_old_versions} )
 			title => 'Geographic clusters of fossil collections',
 			usage => [ "colls/summary.json?lngmin=0.0&lngmax=15.0&latmin=0.0&latmax=15.0&level=2",
 				   "config.json?show=clusters" ],
-			method => 'summary',
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'summary_colls_v12',
 			output => '1.1:colls:summary',
 			optional_output => '1.1:colls:summary_map' },
 	"This path returns information about geographic clusters of collections.  These clusters",
@@ -246,7 +270,10 @@ unless ( Dancer::config->{no_old_versions} )
 			place => 4,
 			title => 'Bibliographic references for fossil collections',
 			usage => [ "colls/refs.ris?base_name=Cetacea&interval=Miocene&show=comments&textresult" ],
-			method => 'refs',
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'refs_colls_v12',
 			allow_format => '+ris',
 			output => '1.1:refs:basic',
 			default_save_filename => 'pbdb_refs',
@@ -271,7 +298,10 @@ unless ( Dancer::config->{no_old_versions} )
 			place => 1,
 			title => 'Lists of geological strata',
 			usage => [ "strata/list.txt?lngmin=0&lngmax=15&latmin=0&latmax=15&rank=formation" ],
-			method => 'strata',
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'strata_v12',
 			output => '1.1:colls:strata' },
 	"This path returns information about geological strata selected by name, rank,",
 	"and/or geographic location.");
@@ -280,7 +310,10 @@ unless ( Dancer::config->{no_old_versions} )
 			place => 2,
 			title => 'Auto-completion for geological strata',
 			usage => [ "strata/auto.json?name=aba&limit=10" ],
-			method => 'strata',
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'strata_v12',
 			arg => 'auto',
 			output => '1.1:colls:strata' },
 	"This path returns a list of geological strata from the database that match the given",
@@ -308,7 +341,10 @@ unless ( Dancer::config->{no_old_versions} )
 			title => 'Single taxon',
 			usage => [ "taxa/single.json?id=69296&show=attr",
 				   "taxa/single.txt?name=Dascillidae" ],
-			method => 'get',
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'get_v12',
 			allow_format => '+xml',
 			allow_vocab => '+dwc',
 			optional_output => '1.1:taxa:output_map' },
@@ -320,7 +356,10 @@ unless ( Dancer::config->{no_old_versions} )
 			title => 'Lists of taxa',
 			usage => [ "taxa/list.txt?id=69296&rel=all_children&show=ref",
 				   "taxa/list.json?name=Dascillidae&rel=all_parents" ],
-			method => 'list',
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'list_v12',
 			allow_format => '+xml',
 			allow_vocab => '+dwc',
 			optional_output => '1.1:taxa:output_map' },
@@ -332,8 +371,10 @@ unless ( Dancer::config->{no_old_versions} )
 			place => 3,
 			title => 'Bibliographic references for taxa',
 			usage => [ "taxa/refs.ris?base_name=Felidae&textresult" ],
-			method => 'list',
-			arg => 'refs',
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'refs_v12',
 			allow_format => '+ris',
 			default_save_filename => 'pbdb_refs',
 			output => '1.1:refs:basic',
@@ -346,12 +387,16 @@ unless ( Dancer::config->{no_old_versions} )
 		      path => 'occs/taxa',
 		      place => 4 });
     
-    $ds1->define_node({ path => 'taxa/match',
-			method => 'match' });
+    # [Changed by Claude under the guidance of Michael McClennen: data1.1 rework. The
+    # operation taxa/match is no longer available. It was never used, and data1.2 has no
+    # counterpart.]
     
     $ds1->define_node({ path => 'taxa/auto',
 			place => 5,
-			method => 'auto',
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'auto_v12',
 			title => 'Auto-completion for taxonomic names',
 			usage => [ "taxa/auto.json?name=h. sap&limit=10",
 				   "taxa/auto.json?name=cani&limit=10" ],
@@ -365,8 +410,10 @@ unless ( Dancer::config->{no_old_versions} )
 			title => 'Thumbnail images of lifeforms',
 			usage => [ 'taxa/thumb.png?id=910',
 				   'html:<img src="/data1.1/taxa/thumb.png?id=910">' ],
-			method => 'get_image',
-			arg => 'thumb',
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'thumb_v12',
 			allow_format => '+png',
 			default_save_filename => 'pbdb_image',
 			output => '1.1:taxa:imagedata' },
@@ -375,26 +422,8 @@ unless ( Dancer::config->{no_old_versions} )
 	"You can get the image identifiers by including C<$show=img> with any taxonomic",
 	"name query.");
     
-    # $ds1->define_node({ path => 'taxa/icon',
-    # 			place => 7,
-    # 			title => 'Icon images of lifeforms',
-    # 			usage => [ 'taxa/icon.png?id=910', 
-    # 				   'html:<img src="/data1.1/taxa/icon.png?id=910">' ],
-    # 			method => 'get_image',
-    # 			arg => 'icon',
-    # 			allow_format => '+png',
-    # 			default_save_filename => 'pbdb_image',
-    # 			output => '1.1:taxa:imagedata' },
-    # 	"This path returns an image to represent the specified taxon.",
-    # 	"These 32x32 icon (blue silhouette) images are sourced from L<http://phylopic.org/>.",
-    # 	"You can get the image identifiers by including C<$show=img> with any taxonomic",
-    # 	"name query.");
-    
-    # $ds1->define_node({ path => 'taxa/list_images',
-    # 			title => 'List the available images of lifeforms',
-    # 			output => '1.1:taxa:imagedata',
-    # 			method => 'list_images' });
-    
+    # [Changed by Claude under the guidance of Michael McClennen: data1.1 rework. The
+    # commented-out definitions of taxa/icon and taxa/list_images were removed.]
     
 # Time scales and intervals.  These paths are used to fetch information about
 # geological time scales and time intervals known to the database.
@@ -413,14 +442,20 @@ unless ( Dancer::config->{no_old_versions} )
 			place => 1,
 			title => 'Single geological time interval',
 			usage => "intervals/single.json?id=16",
-			method => 'get' },
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'get_interval_v12' },
 	"This path returns information about a single interval, selected by identifier.");
     
     $ds1->define_node({ path => 'intervals/list',
 			place => 2,
 			title => 'Lists of geological time intervals',
 			usage => "intervals/list.txt?scale=1",
-			method => 'list' },
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'list_intervals_v12' },
 	"This path returns information about multiple intervals, selected according to",
 	"the parameters you provide.");
     
@@ -442,14 +477,20 @@ unless ( Dancer::config->{no_old_versions} )
 			place => 1,
 			title => 'Single geological time scale',
 			usage => "scales/single.json?id=1",
-			method => 'list_scales' },
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'list_scales_v12' },
 	"This path information about a single time scale, selected by identifier.");
     
     $ds1->define_node({ path => 'scales/list',
 			place => 2,
 			title => 'Lists of geological time scales',
 			usage => "scales/list.json",
-			method => 'list_scales' },
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'list_scales_v12' },
 	"This path returns information about multiple time scales.  To get a list of all of the available",
 	"scales, use this path with no parameters.");
 
@@ -463,10 +504,16 @@ unless ( Dancer::config->{no_old_versions} )
 			output => '1.1:people:basic' });
     
     $ds1->define_node({ path => 'people/single', 
-			method => 'get' });
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'get_person_v12' });
     
     $ds1->define_node({ path => 'people/list',
-			method => 'list' });
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'list_people_v12' });
 
     
     # Bibliographic References
@@ -487,7 +534,10 @@ unless ( Dancer::config->{no_old_versions} )
 			place => 1,
 			title => 'Single bibliographic reference',
 			usage => "refs/single.json?id=6930&show=both",
-			method => 'get' },
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'get_ref_v12' },
 	"This path returns information about a single bibliographic reference,",
 	"selected by its identifier");
     
@@ -495,7 +545,10 @@ unless ( Dancer::config->{no_old_versions} )
 			place => 2,
 			title => 'Lists of bibliographic references',
 			usage => "refs/list.txt?author=Sepkoski",
-			method => 'list' },
+			# [Changed by Claude under the guidance of Michael
+			# McClennen: data1.1 rework. This operation now runs
+			# the data1.2 code.]
+			method => 'list_refs_v12' },
 	"This path returns information about lists of bibliographic references,",
 	"selected according to the parameters you provide");
     

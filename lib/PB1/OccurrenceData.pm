@@ -4,6 +4,9 @@
 # A class that returns information from the PaleoDB database about a single
 # occurence or a category of occurrences.  It is a subclass of 'CollectionData'.
 # 
+# [Changed by Claude under the guidance of Michael McClennen: data1.1 rework. The
+# operations run the data1.2 code, so the old query code was removed.]
+# 
 # Author: Michael McClennen
 
 use strict;
@@ -12,11 +15,7 @@ package PB1::OccurrenceData;
 
 use HTTP::Validate qw(:validators);
 
-use TableDefs qw($OCC_MATRIX $COLL_MATRIX $COLL_BINS $COUNTRY_MAP $PALEOCOORDS $GEOPLATES
-		 $INTERVAL_DATA $SCALE_MAP $INTERVAL_MAP);
-
-use TaxonDefs qw(@TREE_TABLE_LIST %TAXON_TABLE %TAXON_RANK %RANK_STRING);
-use TaxonomyOld;
+use TaxonDefs qw(%RANK_STRING);
 
 use Moo::Role;
 
@@ -256,8 +255,10 @@ sub initialize {
 	    "Results are ordered by the geological member in which they were found, sorted alphabetically.",
 	{ value => 'member.asc', undocumented => 1 },
 	{ value => 'member.desc', undocumented => 1 },
+	# [Changed by Claude under the guidance of Michael McClennen: data1.1 rework. This
+	# order is not supported by the data1.2 code.]
 	{ value => 'plate' },
-	    "Results are ordered by the geological plate on which they are located, sorted numerically by identifier.",
+	    "This order is no longer supported, and is ignored with a warning.",
 	{ value => 'plate.asc', undocumented => 1 },
 	{ value => 'plate.desc', undocumented => 1 },
 	{ value => 'created' },
@@ -371,481 +372,512 @@ sub initialize {
 }
 
 
-# get ( )
+# list_occs_v12 ( )
 # 
-# Query for all relevant information about the collection specified by the
-# 'id' parameter.  Returns true if the query succeeded, false otherwise.
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Answer
+# occs/list by running the data1.2 operation occs/list, then converting each record into
+# the one the data1.1 output blocks expect.
 
-sub get {
-
-    my ($self) = @_;
+sub list_occs_v12 {
     
-    # Get a database handle by which we can make queries.
+    my ($request) = @_;
     
-    my $dbh = $self->get_connection;
+    my $valid = $request->{valid};
     
-    # Make sure we have a valid id number.
+    my %params = ( extids => 'no', show => $request->v12_occs_show );
     
-    my $id = $self->clean_param('id');
+    $request->v12_occs_selection(\%params);
     
-    die "Bad identifier '$id'" unless $id and $id =~ /^\d+$/;
+    # Translate the order. Data1.1 uses only the first term, and sorts by occurrence
+    # number if none is given. Data1.2 has no order by plate.
     
-    # Determine which fields and tables are needed to display the requested
-    # information.
+    my %ORDER_MAP = ( taxon => 'hierarchy', earlyage => 'max_ma', lateage => 'min_ma' );
     
-    $self->substitute_select( mt => 'o', cd => 'oc' );
+    my ($order) = $request->clean_param_list('order');
     
-    my $fields = $self->select_string;
+    if ( $order && $order =~ /^plate/ )
+    {
+	$request->add_warning("The order 'plate' is not supported, and was ignored");
+	$order = '';
+    }
     
-    $self->adjustCoordinates(\$fields);
-    $self->selectPaleoModel(\$fields, $self->tables_hash) if $fields =~ /PALEOCOORDS/;
+    elsif ( $order && $order =~ /^(\w+)(.*)/ )
+    {
+	$order = ($ORDER_MAP{$1} || $1) . $2;
+    }
     
-    # Determine the necessary joins.
+    $params{order} = $order || 'id';
     
-    my ($join_list) = $self->generateJoinList('c', $self->tables_hash);
+    PB1::Translate::v12_special_params($request, \%params);
     
-    # Generate the main query.
+    my $r2 = PB1::Translate::v12_list_execute($request, 'occs/list.json', \%params) or return;
     
-    $self->{main_sql} = "
-	SELECT $fields
-	FROM $OCC_MATRIX as o JOIN $COLL_MATRIX as c on o.collection_no = c.collection_no
-		$join_list
-        WHERE o.occurrence_no = $id and c.access_level = 0
-	GROUP BY o.occurrence_no";
+    PB1::Translate::v12_take_result($request, $r2, sub {
+	my ($request, $record) = @_;
+	v12_occurrence_record($record);
+    });
     
-    print STDERR $self->{main_sql} if $self->debug;
-    
-    $self->{main_record} = $dbh->selectrow_hashref($self->{main_sql});
-    
-    # Abort if we couldn't retrieve the record.
-    
-    return unless $self->{main_record};
-        
     return 1;
 }
 
 
-# list ( )
+# v12_occs_selection ( params )
 # 
-# Query the database for basic info about all occurrences satisfying the
-# conditions specified by the query parameters.
-# 
-# Returns true if the fetch succeeded, false if an error occurred.
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Add to the
+# hash $params the data1.2 counterparts of the data1.1 parameters that select
+# occurrences, for occs/list, occs/refs and occs/taxa. The dates and people select
+# occurrences.
 
-sub list {
-
-    my ($self) = @_;
+sub v12_occs_selection {
     
-    # Get a database handle by which we can make queries.
+    my ($request, $params) = @_;
     
-    my $dbh = $self->get_connection;
-    my $tables = $self->tables_hash;
+    my %ID_MAP = ( id => 'occ_id', coll_id => 'coll_id' );
     
-    $self->substitute_select( mt => 'o', cd => 'oc' );
-    
-    # Construct a list of filter expressions that must be added to the query
-    # in order to select the proper result set.
-    
-    my @filters = PB1::CollectionData::generateMainFilters($self, 'list', 'c', $tables);
-    push @filters, PB1::OccurrenceData::generateOccFilters($self, $tables);
-    push @filters, PB1::CommonData::generate_crmod_filters($self, 'o', $tables);
-    push @filters, PB1::CommonData::generate_ent_filters($self, 'o', $tables);
-    
-    push @filters, "c.access_level = 0";
-    
-    my $filter_string = join(' and ', @filters);
-    
-    $self->add_table('oc');
-    
-    # If a query limit has been specified, modify the query accordingly.
-    
-    my $limit = $self->sql_limit_clause(1);
-    
-    # If we were asked to count rows, modify the query accordingly
-    
-    my $calc = $self->sql_count_clause;
-    
-    # Determine which fields and tables are needed to display the requested
-    # information.
-    
-    $self->add_output_block('1.1:occs:unknown_taxon') if $tables->{unknown_taxon};
-    
-    my $fields = $self->select_string;
-    
-    $self->adjustCoordinates(\$fields);
-    $self->selectPaleoModel(\$fields, $self->tables_hash) if $fields =~ /PALEOCOORDS/;
-        
-    # Determine the order in which the results should be returned.
-    
-    my $tt = $tables->{ts} ? 'ts' : 't';
-    
-    my $order_clause = $self->PB1::CollectionData::generate_order_clause($tables, { at => 'c', cd => 'cc', tt => $tt }) || 'o.occurrence_no';
-    
-    # Determine which extra tables, if any, must be joined to the query.  Then
-    # construct the query.
-    
-    my $join_list = $self->generateJoinList('c', $tables);
-    
-    my $extra_group = $tables->{group_by_reid} ? ', o.reid_no' : '';
-    
-    $self->{main_sql} = "
-	SELECT $calc $fields
-	FROM $OCC_MATRIX as o JOIN $COLL_MATRIX as c on o.collection_no = c.collection_no
-		$join_list
-        WHERE $filter_string
-	GROUP BY o.occurrence_no $extra_group
-	ORDER BY $order_clause
-	$limit";
-    
-    print STDERR "$self->{main_sql}\n\n" if $self->debug;
-    
-    # Then prepare and execute the main query.
-    
-    $self->{main_sth} = $dbh->prepare($self->{main_sql});
-    $self->{main_sth}->execute();
-    
-    # If we were asked to get the count, then do so
-    
-    $self->sql_count_rows;
+    PB1::CollectionData::v12_main_selection($request, $params, 'occs', \%ID_MAP);
 }
 
 
-# refs ( )
+# refs_occs_v12 ( )
 # 
-# Query the database for the references associated with occurrences satisfying
-# the conditions specified by the parameters.
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Answer
+# occs/refs by running the data1.2 operation occs/refs, which selects the references
+# from which the selected occurrences were entered, as data1.1 did.
 
-sub refs {
-
-    my ($self) = @_;
+sub refs_occs_v12 {
     
-    # Get a database handle by which we can make queries.
+    my ($request) = @_;
     
-    my $dbh = $self->get_connection;
+    my %params = ( extids => 'no', ref_type => 'occs' );
     
-    $self->substitute_select( mt => 'r', cd => 'r' );
+    $request->v12_occs_selection(\%params);
     
-    # Construct a list of filter expressions that must be added to the query
-    # in order to select the proper result set.
+    PB1::Translate::v12_refs_params($request, \%params);
+    PB1::Translate::v12_special_params($request, \%params);
     
-    my $inner_tables = {};
+    my $r2 = PB1::Translate::v12_list_execute($request, 'occs/refs.json', \%params) or return;
     
-    my @filters = PB1::CollectionData::generateMainFilters($self, 'list', 'c', $inner_tables);
-    push @filters, PB1::CommonData::generate_crmod_filters($self, 'o');
-    push @filters, PB1::CommonData::generate_ent_filters($self, 'o');
-    push @filters, $self->generateOccFilters($inner_tables);
+    PB1::Translate::v12_take_refs($request, $r2, 'keep comments');
     
-    push @filters, "c.access_level = 0";
-    
-    my $filter_string = join(' and ', @filters);
-    
-    # Construct another set of filter expressions to act on the references.
-    
-    my @ref_filters = PB1::ReferenceData::generate_filters($self, $self->tables_hash);
-    push @ref_filters, "1=1" unless @ref_filters;
-    
-    my $ref_filter_string = join(' and ', @ref_filters);
-    
-    # Figure out the order in which we should return the references.  If none
-    # is selected by the options, sort by rank descending.
-    
-    my $order = $self->PB1::ReferenceData::generate_order_clause({ rank_table => 's' }) ||
-	"r.author1last, r.author1init";
-    
-    # If a query limit has been specified, modify the query accordingly.
-    
-    my $limit = $self->sql_limit_clause(1);
-    
-    # If we were asked to count rows, modify the query accordingly
-    
-    my $calc = $self->sql_count_clause;
-    
-    # Determine which fields and tables are needed to display the requested
-    # information.
-    
-    my $fields = $self->select_string;
-    
-    $self->adjustCoordinates(\$fields);
-    
-    my $inner_join_list = $self->generateJoinList('c', $inner_tables);
-    my $outer_join_list = $self->PB1::ReferenceData::generate_join_list($self->tables_hash);
-    
-    $self->{main_sql} = "
-	SELECT $calc $fields, count(distinct occurrence_no) as reference_rank, 1 as is_occ
-	FROM (SELECT o.reference_no, o.occurrence_no
-	    FROM $OCC_MATRIX as o JOIN $COLL_MATRIX as c using (collection_no)
-		$inner_join_list
-            WHERE $filter_string) as s STRAIGHT_JOIN refs as r on r.reference_no = s.reference_no
-	$outer_join_list
-	WHERE $ref_filter_string
-	GROUP BY r.reference_no ORDER BY $order
-	$limit";
-    
-    print STDERR "$self->{main_sql}\n\n" if $self->debug;
-    
-    # Then prepare and execute the main query.
-    
-    $self->{main_sth} = $dbh->prepare($self->{main_sql});
-    $self->{main_sth}->execute();
-    
-    # If we were asked to get the count, then do so
-    
-    $self->sql_count_rows;
+    return 1;
 }
 
 
-# taxa ( )
+# taxa_occs_v12 ( )
 # 
-# Query the database for the taxa associated with occurrences satisfying
-# the conditions specified by the parameters.
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Answer
+# occs/taxa, which groups the selected occurrences by the value of 'rank' and returns a
+# taxon record for each group, with the number of occurrences in 'associated_records'.
+# For a taxonomic rank, the data1.2 operation occs/taxa does this. The ranks 'ident',
+# 'exact', 'taxon' and 'synonym' have no data1.2 counterpart, so v12_occs_taxa_grouped
+# groups the occurrences itself.
 
-sub taxa {
-
-    my ($self) = @_;
+sub taxa_occs_v12 {
     
-    # Get a database handle by which we can make queries.
+    my ($request) = @_;
     
-    my $dbh = $self->get_connection;
+    my $rank = $request->clean_param('rank') || 'ident';
     
-    # Construct a list of filter expressions that must be added to the query
-    # in order to select the proper result set.
+    return $request->v12_occs_taxa_grouped($rank)
+	if $rank =~ /^(ident|exact|taxon|synonym)$/;
     
-    my $inner_tables = { t => 1 };
-    my $outer_tables = { at => 1 };
+    my %params = ( extids => 'no', rank => $rank,
+		   show => $request->v12_taxa_show('class,classext,subcounts,parent') );
     
-    my @filters = PB1::CollectionData::generateMainFilters($self, 'list', 'c', $inner_tables);
-    push @filters, PB1::CommonData::generate_crmod_filters($self, 'o');
-    push @filters, PB1::CommonData::generate_ent_filters($self, 'o');
-    push @filters, $self->generateOccFilters($inner_tables);
+    $request->v12_occs_selection(\%params);
     
-    push @filters, "c.access_level = 0";
+    my $extant = $request->clean_param('extant');
+    $params{extant} = $extant if defined $extant && $extant ne '';
     
-    my $filter_string = join(' and ', @filters);
+    PB1::Translate::v12_special_params($request, \%params);
     
-    # Construct another set of filter expressions to act on the taxa.
+    my $r2 = PB1::Translate::v12_list_execute($request, 'occs/taxa.json', \%params) or return;
     
-    my @taxa_filters = $self->PB1::TaxonData::generate_filters($outer_tables);
-    push @taxa_filters, "1=1" unless @taxa_filters;
+    my $entname = $request->has_block('entname');
     
-    my $taxa_filter_string = join(' and ', @taxa_filters);
-    
-    # If a query limit has been specified, modify the query accordingly.
-    
-    my $limit = $self->sql_limit_clause(1);
-    
-    # If we were asked to count rows, modify the query accordingly
-    
-    my $calc = $self->sql_count_clause;
-    
-    # Figure out the order in which we should return the taxa.  If none
-    # is selected by the options, sort by the tree sequence number.
-    
-    my $order_expr = $self->PB1::TaxonData::generate_order_clause($outer_tables, {rank_table => 's'});
-    
-    # Determine which fields and tables are needed to display the requested
-    # information.
-    
-    my $TREE_TABLE = 'taxon_trees';
-    my $INTS_TABLE = $TAXON_TABLE{$TREE_TABLE}{ints};
-    my $AUTH_TABLE = $TAXON_TABLE{$TREE_TABLE}{authorities};
-    
-    my $fields = $self->PB1::TaxonData::generate_query_fields($outer_tables, 1);
-    
-    my $inner_join_list = $self->generateJoinList('c', $inner_tables);
-    my $outer_join_list = $self->PB1::TaxonData::generate_join_list($outer_tables, $TREE_TABLE);
-    
-    # Depending upon the summary level, we need to use different templates to generate the query.
-    
-    my $summary_rank = $self->clean_param('rank');
-    my $summary_expr = $self->PB1::TaxonData::generate_summary_expr($summary_rank, 'o', 't', 'i');
-    
-    if ( $summary_rank eq 'exact' or $summary_rank eq 'ident' )
-    {
-	$order_expr ||= "s.taxon_name";
-	$fields =~ s{t\.name}{s.taxon_name};
+    PB1::Translate::v12_take_result($request, $r2, sub {
+	my ($request, $r) = @_;
 	
-	$self->{main_sql} = "
-	SELECT $calc $fields, count(distinct s.occurrence_no) as associated_records
-	FROM (SELECT $summary_expr as taxon_name, o.orig_no, o.occurrence_no
-	    FROM $OCC_MATRIX as o JOIN $COLL_MATRIX as c using (collection_no)
-		$inner_join_list
-            WHERE $filter_string) as s LEFT JOIN $TREE_TABLE as t2 on t2.orig_no = s.orig_no
-		LEFT JOIN $TREE_TABLE as t on t.orig_no = t2.synonym_no
-		LEFT JOIN $AUTH_TABLE as a on a.taxon_no = t.spelling_no
-		$outer_join_list
-	WHERE $taxa_filter_string
-	GROUP BY s.taxon_name ORDER BY $order_expr
-	$limit";
+	return unless $r->{orig_no} && $r->{orig_no} =~ /^\d+$/;
+	
+	PB2::CommonData::process_entnames($r2, $r) if $entname;
+	$request->v12_taxon_record($r);
+	$r->{associated_records} = $r->{n_occs};
+    });
+    
+    # Data1.1 gave one record, with only the count, for all the occurrences that have no
+    # taxon at this rank. Data1.2 reports some of them as unknown taxa, with identifiers
+    # such as 'NF6', and leaves out those identified at a higher rank. So the unknown taxa
+    # are replaced by one record, whose count is the number of occurrences selected less
+    # those counted under a taxon. It comes first, as the empty name did in data1.1.
+    
+    if ( ref $request->{main_result} eq 'ARRAY' )
+    {
+	my @known = grep { $_->{orig_no} && $_->{orig_no} =~ /^\d+$/ } @{$request->{main_result}};
+	my $counted = 0;
+	$counted += $_->{n_occs} || 0 foreach @known;
+	
+	my %cparams = ( extids => 'no', limit => 0, rowcount => 1 );
+	$request->v12_occs_selection(\%cparams);
+	
+	my $c2 = PB1::Translate::v12_list_execute($request, 'occs/list.json', \%cparams);
+	my $total = $c2 ? $c2->{result_count} || 0 : 0;
+	
+	unshift @known, { associated_records => $total - $counted } if $total > $counted;
+	
+	$request->{main_result} = \@known;
+	$request->{result_count} = scalar(@known) if defined $request->{result_count};
     }
     
-    elsif ( $summary_rank eq 'taxon' or $summary_rank eq 'synonym' )
+    return 1;
+}
+
+
+# v12_occs_taxa_grouped ( rank )
+# 
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Answer
+# occs/taxa for the ranks 'ident' (the identified name, without qualifiers), 'exact'
+# (with them), 'taxon' (the matched taxon) and 'synonym' (its senior synonym), as the
+# data1.1 SQL did. The occurrences are fetched with data1.2 occs/list and grouped here,
+# and the taxa of the groups are fetched with data1.2 taxa/list. For 'ident' and 'exact',
+# the taxon of a group is the senior synonym of the matched taxon of its occurrences.
+
+sub v12_occs_taxa_grouped {
+    
+    my ($request, $rank) = @_;
+    
+    # Fetch the selected occurrences, with the fields needed to group them.
+    
+    my %oparams = ( extids => 'no', show => 'ident,seniorname', limit => 'all' );
+    
+    $request->v12_occs_selection(\%oparams);
+    
+    my $o2 = PB1::Translate::v12_list_execute($request, 'occs/list.json', \%oparams) or return;
+    
+    my @occs = @{$o2->{main_result} || []};
+    
+    if ( my $sth = $o2->{main_sth} )
     {
-	$order_expr ||= "t.name";
+	while ( my $o = $sth->fetchrow_hashref )
+	{
+	    push @occs, $o;
+	}
+    }
+    
+    # Group them, counting the distinct occurrences in each group.
+    
+    my (@keys, %occs, %taxon_no, %name_match);
+    
+    foreach my $o ( @occs )
+    {
+	my ($key, $taxon_no);
 	
-	$self->{main_sql} = "
-	SELECT $calc a.taxon_name as exact_name, $fields, count(distinct s.occurrence_no) as associated_records
-	FROM (SELECT $summary_expr as orig_no, o.occurrence_no
-	    FROM $OCC_MATRIX as o JOIN $COLL_MATRIX as c using (collection_no)
-		$inner_join_list
-            WHERE $filter_string) as s STRAIGHT_JOIN $TREE_TABLE as t on t.orig_no = s.orig_no
-		LEFT JOIN $AUTH_TABLE as a on a.taxon_no = t.spelling_no
-		$outer_join_list
-	WHERE $taxa_filter_string
-	GROUP BY t.orig_no ORDER BY $order_expr
-	$limit";
+	if ( $rank eq 'taxon' )
+	{
+	    $key = $taxon_no = $o->{orig_no};
+	}
+	
+	elsif ( $rank eq 'synonym' )
+	{
+	    $key = $taxon_no = $o->{senior_no};
+	}
+	
+	else
+	{
+	    $key = v12_ident_name($o, $rank eq 'exact');
+	    $taxon_no = $o->{senior_no};
+	}
+	
+	next unless defined $key && $key ne '';
+	
+	push @keys, $key unless $occs{$key};
+	$occs{$key}{$o->{occurrence_no}} = 1;
+	
+	# If the occurrences of a group have different taxa, use the first one whose name
+	# is that of the group. Data1.1 took whichever came first in its query.
+	
+	if ( ! defined $taxon_no{$key} || defined $o->{senior_name} &&
+	     $o->{senior_name} eq $key && ! $name_match{$key} )
+	{
+	    $taxon_no{$key} = $taxon_no;
+	    $name_match{$key} = 1 if defined $o->{senior_name} && $o->{senior_name} eq $key;
+	}
+    }
+    
+    # Fetch the taxa. The blocks needed for the order are added to those requested. If
+    # 'extant' is given, the groups whose taxon does not match are left out.
+    
+    my @order = $request->v12_occs_taxa_order;
+    my %need = map { $_->[3] ? ($_->[3] => 1) : () } @order;
+    my $show = join(',', $request->v12_taxa_show('class,classext,subcounts,parent'),
+		    sort keys %need);
+    
+    my %taxa;
+    my %seen_no;
+    my @taxon_nos = grep { $_ && ! $seen_no{$_}++ } map { $taxon_no{$_} } @keys;
+    
+    my $extant = $request->clean_param('extant');
+    my $filtered = defined $extant && $extant ne '';
+    my $t2;
+    
+    if ( @taxon_nos )
+    {
+	my %tparams = ( extids => 'no', taxon_id => join(',', @taxon_nos), rel => 'current',
+			taxon_status => 'all', limit => 'all', show => $show );
+	$tparams{extant} = $extant if $filtered;
+	
+	$t2 = PB1::Translate::v12_execute($request, 'taxa/list.json', \%tparams);
+	
+	foreach my $t ( @{$t2->{main_result} || []} )
+	{
+	    $taxa{$t->{orig_no}} = $t;
+	}
+	
+	if ( my $sth = $t2->{main_sth} )
+	{
+	    while ( my $t = $sth->fetchrow_hashref )
+	    {
+		$taxa{$t->{orig_no}} = $t;
+	    }
+	}
+    }
+    
+    # Make a record for each group.
+    
+    my @result;
+    
+    foreach my $key ( @keys )
+    {
+	my $t = $taxon_no{$key} ? $taxa{$taxon_no{$key}} : undef;
+	
+	next if $filtered && ! $t;
+	
+	my $r = $t ? { %$t } : { };
+	
+	$r->{taxon_name} = $key if $rank eq 'ident' || $rank eq 'exact';
+	$r->{associated_records} = scalar(keys %{$occs{$key}});
+	
+	push @result, $r;
+    }
+    
+    # Sort them. The default order is by name.
+    
+    @order = ( [ 'taxon_name', 'str', 'asc' ] ) unless @order;
+    
+    @result = sort { v12_compare_records($a, $b, \@order) } @result;
+    
+    # Give the result. The output stage applies the limit and offset, and counts the
+    # records found. Each record is converted just before it is output.
+    
+    my $entname = $request->has_block('entname');
+    
+    $request->{main_result} = \@result;
+    
+    $request->{hook_enabled}{before_record_hook} = [ sub {
+	my ($request, $r) = @_;
+	return unless $r->{orig_no};
+	PB2::CommonData::process_entnames($t2, $r) if $entname;
+	$request->v12_taxon_record($r);
+    } ];
+    
+    return 1;
+}
+
+
+# v12_ident_name ( occurrence, exact )
+# 
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Return the
+# name by which data1.1 occs/taxa grouped an occurrence: the genus, subgenus and species
+# names, and with $exact the qualifiers too. As in the data1.1 SQL (concat_ws), empty
+# parts are kept and undefined ones left out.
+
+sub v12_ident_name {
+    
+    my ($o, $exact) = @_;
+    
+    my $sub = $o->{subgenus_name};
+    my @parts;
+    
+    if ( $exact )
+    {
+	my $subgenus = defined $sub && $sub ne '' ?
+	    '(' . join(' ', grep { defined } $sub, $o->{subgenus_reso}) . ')' : undef;
+	
+	@parts = ( $o->{genus_name}, $o->{genus_reso}, $subgenus, $o->{species_name},
+		   $o->{species_reso} );
     }
     
     else
     {
-	$order_expr ||= "t.name";
+	@parts = ( $o->{genus_name}, (defined $sub && $sub ne '' ? "($sub)" : undef),
+		   $o->{species_name} );
+    }
+    
+    return join(' ', grep { defined } @parts);
+}
+
+
+# v12_occs_taxa_order ( )
+# 
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Translate
+# the 'order' terms of occs/taxa, as data1.1 interpreted them, into a list of [ field,
+# type, direction, block ], where block is the data1.2 block that supplies the field.
+
+sub v12_occs_taxa_order {
+    
+    my ($request) = @_;
+    
+    my %TERM = ( hierarchy => [ 'lft', 'num', 'asc' ],
+		 name => [ 'taxon_name', 'str', 'asc' ],
+		 pubyr => [ 'pubyr', 'num', 'asc', 'attr' ],
+		 created => [ 'created', 'str', 'asc', 'crmod' ],
+		 modified => [ 'modified', 'str', 'asc', 'crmod' ],
+		 firstapp => [ 'firstapp_ea', 'num', 'desc', 'app' ],
+		 lastapp => [ 'lastapp_la', 'num', 'desc', 'app' ],
+		 agespan => [ 'agespan', 'num', 'asc', 'app' ],
+		 size => [ 'taxon_size', 'num', 'desc', 'size' ],
+		 extant_size => [ 'extant_size', 'num', 'desc', 'size' ],
+		 extant => [ 'is_extant', 'num', 'asc' ],
+		 n_occs => [ 'n_occs', 'num', 'desc' ],
+		 rank => [ 'associated_records', 'num', 'desc' ] );
+    
+    my @order;
+    
+    foreach my $term ( $request->clean_param_list('order') )
+    {
+	my ($name, $dir) = $term =~ /^(\w+)(?:[.](asc|desc))?$/;
 	
-	$self->{main_sql} = "
-	SELECT $calc $fields, count(distinct s.occurrence_no) as associated_records
-	FROM (SELECT $summary_expr as orig_no, o.occurrence_no
-	    FROM $OCC_MATRIX as o JOIN $COLL_MATRIX as c using (collection_no)
-		$inner_join_list
-		LEFT JOIN $INTS_TABLE as i using (ints_no)
-            WHERE $filter_string) as s LEFT JOIN $TREE_TABLE as t using (orig_no)
-		LEFT JOIN $AUTH_TABLE as a on a.taxon_no = t.spelling_no
-		$outer_join_list
-	WHERE $taxa_filter_string
-	GROUP BY t.orig_no ORDER BY $order_expr
-	$limit";
+	if ( $name && $TERM{$name} )
+	{
+	    my ($field, $type, $default, $block) = @{$TERM{$name}};
+	    push @order, [ $field, $type, $dir || $default, $block ];
+	}
+	
+	else
+	{
+	    $request->add_warning("unrecognized order option '$term'");
+	}
     }
     
-    print STDERR "$self->{main_sql}\n\n" if $self->debug;
-    
-    # Then prepare and execute the main query.
-    
-    $self->{main_sth} = $dbh->prepare($self->{main_sql});
-    $self->{main_sth}->execute();
-    
-    # If we were asked to get the count, then do so
-    
-    $self->sql_count_rows;
+    return @order;
 }
 
 
-# generateOccFilters ( tables_ref )
+# v12_compare_records ( a, b, order )
 # 
-# Generate a list of filter clauses that will be used to compute the
-# appropriate result set.  This routine handles only parameters that are specific
-# to occurrences.
-# 
-# Any additional tables that are needed will be added to the hash specified by
-# $tables_ref.
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Compare two
+# records according to the list of order terms made by v12_occs_taxa_order. As in SQL,
+# an empty value sorts first in ascending order.
 
-sub generateOccFilters {
-
-    my ($self, $tables_ref) = @_;
+sub v12_compare_records {
     
-    my $dbh = $self->{dbh};
-    my @filters;
+    my ($r1, $r2, $order) = @_;
     
-    # Check for parameter 'id'
-    
-    if ( ref $self->{clean_params}{id} eq 'ARRAY' and
-	 @{$self->{clean_params}{id}} )
+    foreach my $o ( @$order )
     {
-	my $id_list = join(',', @{$self->{clean_params}{id}});
-	push @filters, "o.occurrence_no in ($id_list)";
+	my ($field, $type, $dir) = @$o;
+	
+	my ($x, $y) = $field eq 'agespan' ?
+	    map { defined $_->{firstapp_ea} && defined $_->{lastapp_la} ?
+		      $_->{firstapp_ea} - $_->{lastapp_la} : undef } ($r1, $r2)
+		: ($r1->{$field}, $r2->{$field});
+	
+	my $c = ! defined $x ? (defined $y ? -1 : 0)
+	      : ! defined $y ? 1
+	      : $type eq 'num' ? $x <=> $y
+	      : lc $x cmp lc $y;
+	
+	$c = -$c if $dir eq 'desc';
+	
+	return $c if $c;
     }
     
-    elsif ( $self->{clean_params}{id} )
-    {
-	push @filters, "o.occurrence_no = $self->{clean_params}{id}";
-    }
-    
-    # Check for parameter 'coll_id'
-    
-    if ( ref $self->{clean_params}{coll_id} eq 'ARRAY' and
-	 @{$self->{clean_params}{coll_id}} )
-    {
-	my $id_list = join(',', @{$self->{clean_params}{coll_id}});
-	push @filters, "o.collection_no in ($id_list)";
-    }
-    
-    elsif ( $self->{clean_params}{coll_id} )
-    {
-	push @filters, "o.collection_no = $self->{clean_params}{coll_id}";
-    }
-    
-    # Check for parameter 'ident'.  In cases of reidentified occurrences, it
-    # specifies which identifications should be returned.  The default is
-    # 'latest'.
-    
-    my $ident = $self->clean_param('ident');
-    
-    if ( $ident eq 'orig' )
-    {
-	push @filters, "o.reid_no = 0";
-    }
-    
-    elsif ( $ident eq 'all' )
-    {
-	$tables_ref->{group_by_reid} = 1;
-    }
-    
-    else # default: 'latest'
-    {
-	push @filters, "o.latest_ident = true";
-    }
-    
-    return @filters;
+    return 0;
 }
 
 
-# generateJoinList ( tables )
+# get_occs_v12 ( )
 # 
-# Generate the actual join string indicated by the table hash.
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Answer
+# occs/single by running the data1.2 operation occs/single, then converting its record
+# into the one the data1.1 output blocks expect.
+# An identifier that is not found gives an empty result, as in data1.1.
 
-sub generateJoinList {
+sub get_occs_v12 {
+    
+    my ($request) = @_;
+    
+    my %params = ( extids => 'no', show => $request->v12_occs_show,
+		   occ_id => $request->clean_param('id') );
+    
+    my $r2 = PB1::Translate::v12_list_execute($request, 'occs/single.json', \%params) or return;
+    
+    $request->{main_record} = v12_occurrence_record($r2->{main_record}) if $r2->{main_record};
+    
+    return 1;
+}
 
-    my ($self, $mt, $tables, $summary_join_field) = @_;
+
+# v12_occs_show ( )
+# 
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Translate
+# the 'show' values of this request into data1.2 ones, for occs/list and occs/single.
+# The block 'ident' is always included, because the data1.1 basic block builds the
+# identified name from its parts, and so is the undocumented block 'seniorname', which
+# selects the data1.1 'matched' taxon.
+
+sub v12_occs_show {
     
-    my $join_list = '';
+    my ($request) = @_;
     
-    # Return an empty string unless we actually have some joins to make
+    my %SHOW_MAP = ( coords => 'coords', attr => 'refattr', ident => 'ident',
+		     phylo => 'classext', genus => 'genus,classext', loc => 'loc',
+		     paleoloc => 'paleoloc', prot => 'prot', time => 'time', strat => 'strat',
+		     stratext => 'stratext', lith => 'lith', lithext => 'lithext',
+		     abund => 'abund', geo => 'geo', rem => 'coll', ref => 'ref',
+		     ent => 'ent', entname => 'entname', crmod => 'crmod' );
     
-    return $join_list unless ref $tables eq 'HASH' and %$tables;
+    my @show = ('ident', 'seniorname');
     
-    # Create the necessary join expressions.
+    foreach my $v ( $request->clean_param_list('show') )
+    {
+	push @show, $SHOW_MAP{$v} if $SHOW_MAP{$v};
+    }
     
-    $join_list .= "JOIN collections as cc on c.collection_no = cc.collection_no\n"
-	if $tables->{cc};
-    $join_list .= "JOIN occurrences as oc on o.occurrence_no = oc.occurrence_no\n"
-	if $tables->{oc};
-    $join_list .= "LEFT JOIN taxon_trees as t on t.orig_no = o.orig_no\n"
-	if $tables->{t} || $tables->{tf};
-    $join_list .= "LEFT JOIN taxon_trees as ts on ts.orig_no = t.synonym_no\n"
-	if $tables->{ts};
-    $join_list .= "LEFT JOIN taxon_lower as pl on pl.orig_no = t.orig_no\n"
-	if $tables->{pl};
-    $join_list .= "LEFT JOIN taxon_ints as ph on ph.ints_no = t.ints_no\n"
-	if $tables->{ph};
-    $join_list .= "LEFT JOIN $PALEOCOORDS as pc on pc.collection_no = c.collection_no\n"
-	if $tables->{pc};
-    $join_list .= "LEFT JOIN $GEOPLATES as gp on gp.plate_no = pc.mid_plate_id\n"
-	if $tables->{gp};
-    $join_list .= "LEFT JOIN refs as r on r.reference_no = o.reference_no\n" 
-	if $tables->{r};
-    $join_list .= "LEFT JOIN person as ppa on ppa.person_no = c.authorizer_no\n"
-	if $tables->{ppa};
-    $join_list .= "LEFT JOIN person as ppe on ppe.person_no = c.enterer_no\n"
-	if $tables->{ppe};
-    $join_list .= "LEFT JOIN person as ppm on ppm.person_no = c.modifier_no\n"
-	if $tables->{ppm};
-    $join_list .= "LEFT JOIN $INTERVAL_MAP as im on im.early_age = $mt.early_age and im.late_age = $mt.late_age and scale_no = 1\n"
-	if $tables->{im};
+    return join(',', @show);
+}
+
+
+# v12_occurrence_record ( record )
+# 
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Convert a
+# raw occurrence record from data1.2 into the one the data1.1 output blocks expect. Most
+# fields already have the data1.1 names. The identified name is left empty, so that the
+# data1.1 basic block builds it from its parts, in the data1.1 form. The data1.1
+# 'matched' taxon is the current spelling of the senior synonym of the identified taxon
+# (or of the taxon itself), from the data1.2 block 'seniorname'. The data1.1 block 'attr'
+# builds the attribution from the fields 'a_*'.
+
+sub v12_occurrence_record {
     
-    $join_list .= "LEFT JOIN $INTERVAL_DATA as ei on ei.interval_no = c.early_int_no\n"
-	if $tables->{ei};
-    $join_list .= "LEFT JOIN $INTERVAL_DATA as li on li.interval_no = c.late_int_no\n"
-	if $tables->{li};
-    $join_list .= "LEFT JOIN $COUNTRY_MAP as ccmap on ccmap.cc = c.cc"
-	if $tables->{ccmap};
+    my ($r) = @_;
     
-    return $join_list;
+    # The rank is left empty: the data1.1 basic block derives it from the name as
+    # written, while the data1.2 rank is that of the taxon the name was matched to.
+    
+    $r->{taxon_no} = $r->{identified_no};
+    $r->{matched_no} = $r->{senior_spelling};
+    $r->{matched_name} = $r->{senior_name};
+    $r->{matched_rank} = $r->{senior_rank};
+    
+    $r->{r_editors} //= $r->{r_editor};
+    
+    if ( defined $r->{r_al1} )
+    {
+	$r->{"a_$_"} = $r->{"r_$_"} foreach qw(ai1 al1 ai2 al2 oa pubyr);
+    }
+    
+    return $r;
 }
 
 

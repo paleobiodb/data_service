@@ -325,14 +325,20 @@ sub initialize {
 	    "For diversity output, this rule is applied to",
 	    "place each occurrence into one or more temporal bins, or to ignore the occcurrence if it",
 	    "does not match any of the bins.  The available rules are:",
-	{ optional => 'timebuffer', alias => ['time_buffer', 'earlybuffer', 'early_buffer'], valid => DECI_VALUE(0,20) },
+	# [Changed by Claude under the guidance of Michael McClennen: the limit is 50
+	# rather than 20 million years, because data1.1 used buffers of up to 50 (from
+	# the interval buffer table), which its requests pass to data1.2 (data1.1
+	# rework).]
+	{ optional => 'timebuffer', alias => ['time_buffer', 'earlybuffer', 'early_buffer'], valid => DECI_VALUE(0,50) },
 	    "Override the default buffer period when resolving",
-	    "temporal locality.  The value must be given in millions of years.  This parameter",
+	    "temporal locality.  The value must be given in millions of years, and may be",
+	    "at most 50.  This parameter",
 	    "is only relevant if B<C<timerule>> is set to C<B<buffer>>.",
-	{ optional => 'latebuffer', alias => 'late_buffer', valid => DECI_VALUE(0,20) },
+	{ optional => 'latebuffer', alias => 'late_buffer', valid => DECI_VALUE(0,50) },
 	    "Override the default buffer period for the end of the time range when resolving temporal",
 	    "locality.  This allows the buffer to be different on the late end of the interval than",
-	    "on the early end.  The value must be given in millions of years.  This parameter is only relevant",
+	    "on the early end.  The value must be given in millions of years, and may be at most 50.",
+	    "This parameter is only relevant",
 	    "if B<C<timerule>> is set to C<B<buffer>>.");
     
     # Read in all of the interval data, so we don't have to make lots of

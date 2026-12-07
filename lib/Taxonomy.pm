@@ -6004,11 +6004,15 @@ sub add_ancestry {
 					 'max(base.unclass_no) as unclass_no',
 					 'max(base.occurrence_no) as occurrence_no',
 					 'max(base.collection_no) as collection_no'],
+		      # [Changed by Claude under the guidance of Michael
+		      # McClennen: the editors are 'r_editor', as in the other
+		      # reference queries and the output block 1.2:refs:basic.
+		      # As 'r_editors', they were never output by taxa/refs.]
 		      REF_DATA => ['r.reference_no', 'r.author1init as r_ai1', 
 				   'r.author1last as r_al1', 'r.author2init as r_ai2',
 				   'r.author2last as r_al2', 'r.otherauthors as r_oa', 
 				   'r.pubyr as r_pubyr', 'r.reftitle as r_reftitle',
-				   'r.pubtitle as r_pubtitle', 'r.editors as r_editors',
+				   'r.pubtitle as r_pubtitle', 'r.editors as r_editor',
 				   'r.pubvol as r_pubvol', 'r.pubno as r_pubno', 
 				   'r.firstpage as r_fp', 'r.lastpage as r_lp',
 				   'r.publication_type as r_pubtype', 'r.language as r_language',
@@ -6073,7 +6077,11 @@ sub add_ancestry {
 				'ph.family_no', 'ph.family'],
 		      GENUS => ['pl.genus_no', 'pl.genus', 'pl.subgenus_no', 'pl.subgenus'],
 		      TYPE_TAXON => [ 'tt.name as type_taxon', 'tt.orig_no as type_taxon_no' ],
-		      COUNTS => ['pc.order_count as n_orders', 'pc.family_count as n_families',
+		      # [Changed by Claude under the guidance of Michael
+		      # McClennen: the counts of phyla and classes are
+		      # selected too, for the data1.1 nav block.]
+		      COUNTS => ['pc.phylum_count as n_phyla', 'pc.class_count as n_classes',
+				 'pc.order_count as n_orders', 'pc.family_count as n_families',
 				 'pc.genus_count as n_genera', 'pc.species_count as n_species'],
 		      TAPHONOMY => ['e.composition', 'e.thickness', 'e.architecture',
 				    'e.skeletal_reinforcement as reinforcement'],

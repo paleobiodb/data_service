@@ -448,8 +448,15 @@ sub initialize {
     $ds->define_block('1.2:taxa:class' =>
 	{ select => [ 'CLASS', 'GENUS', 'TYPE_TAXON' ] },
 	{ set => '*', code => \&process_classification },
-	#{ output => 'kingdom', com_name => 'kgl' },
-	#    "The name of the kingdom in which this taxon occurs",
+	# [Changed by Claude under the guidance of Michael McClennen: the kingdom is
+	# output, as in data1.1. The query already selected it. With the block 'nav',
+	# which outputs it too, it is left out here so that it appears only once.]
+	{ output => 'kingdom', com_name => 'kgl', not_block => '1.2:taxa:nav' },
+	    "The name of the kingdom in which this taxon is classified",
+	{ output => 'kingdom_no', com_name => 'kgn', if_block => 'classext',
+	  not_block => '1.2:taxa:nav' },
+	    "The identifier of the kingdom in which this taxon is classified.",
+	    "This is only included with the block C<classext>.",
 	{ output => 'phylum', com_name => 'phl' },
 	    "The name of the phylum in which this taxon is classified",
 	{ output => 'phylum_no', com_name => 'phn', if_block => 'classext' },
@@ -2258,53 +2265,59 @@ sub get_taxon {
 	    $numeric_rank = $r->{taxon_rank} || 0;
 	}
 	
+	# [Changed by Claude under the guidance of Michael McClennen: the lists include
+	# only accepted names, as in data1.1; junior synonyms were listed as subtaxa.
+	# The arguments of the phylum list were in the wrong order, so it was always
+	# empty. The tests that leave a long list unsorted used field names that the
+	# record does not have, and the genus list tested the number of orders.]
+	
 	unless ( $r->{phylum_no} or $numeric_rank <= 20 )
 	{
-	    $r->{phylum_list} = [ $taxonomy->list_taxa($taxon_no, 'all_children',
-						     { limit => 10, order => 'size.desc', rank => 20, fields => $data } ) ];
+	    $r->{phylum_list} = [ $taxonomy->list_taxa('all_children', $taxon_no,
+						     { limit => 10, order => 'size.desc', rank => 20, status => 'accepted', fields => $data } ) ];
 	}
 	
 	unless ( $r->{class_no} or $numeric_rank <= 17 )
 	{
 	    $r->{class_list} = [ $taxonomy->list_taxa('all_children', $taxon_no, 
-						    { limit => 10, order => 'size.desc', rank => 17, fields => $data } ) ];
+						    { limit => 10, order => 'size.desc', rank => 17, status => 'accepted', fields => $data } ) ];
 	}
 	
 	unless ( $r->{order_no} or $numeric_rank <= 13 )
 	{
-	    my $order = defined $r->{order_count} && $r->{order_count} > 100 ? undef : 'size.desc';
+	    my $order = defined $r->{n_orders} && $r->{n_orders} > 100 ? undef : 'size.desc';
 	    $r->{order_list} = [ $taxonomy->list_taxa('all_children', $taxon_no, 
-						    { limit => 10, order => $order, rank => 13, fields => $data } ) ];
+						    { limit => 10, order => $order, rank => 13, status => 'accepted', fields => $data } ) ];
 	}
 	
 	unless ( $r->{family_no} or $numeric_rank <= 9 )
 	{
-	    my $order = defined $r->{family_count} && $r->{family_count} > 100 ? undef : 'size.desc';
+	    my $order = defined $r->{n_families} && $r->{n_families} > 100 ? undef : 'size.desc';
 	    $r->{family_list} = [ $taxonomy->list_taxa('all_children', $taxon_no, 
-						     { limit => 10, order => $order, rank => 9, fields => $data } ) ];
+						     { limit => 10, order => $order, rank => 9, status => 'accepted', fields => $data } ) ];
 	}
 	
 	if ( $numeric_rank > 5 )
 	{
-	    my $order = defined $r->{genus_count} && $r->{order_count}> 100 ? undef : 'size.desc';
+	    my $order = defined $r->{n_genera} && $r->{n_genera} > 100 ? undef : 'size.desc';
 	    $r->{genus_list} = [ $taxonomy->list_taxa('all_children', $taxon_no,
-						    { limit => 10, order => $order, rank => 5, fields => $data } ) ];
+						    { limit => 10, order => $order, rank => 5, status => 'accepted', fields => $data } ) ];
 	}
 	
 	if ( $numeric_rank == 5 )
 	{
 	    $r->{subgenus_list} = [ $taxonomy->list_taxa('all_children', $taxon_no,
-						       { limit => 10, order => 'size.desc', rank => 4, fields => $data } ) ];
+						       { limit => 10, order => 'size.desc', rank => 4, status => 'accepted', fields => $data } ) ];
 	}
 	
 	if ( $numeric_rank == 5 or $numeric_rank == 4 )
 	{
 	    $r->{species_list} = [ $taxonomy->list_taxa('all_children', $taxon_no,
-						       { limit => 10, order => 'size.desc', rank => 3, fields => $data } ) ];
+						       { limit => 10, order => 'size.desc', rank => 3, status => 'accepted', fields => $data } ) ];
 	}
 	
 	$r->{children} = 
-	    [ $taxonomy->list_taxa('children', $taxon_no, { limit => 10, order => 'size.desc', fields => $data } ) ];
+	    [ $taxonomy->list_taxa('children', $taxon_no, { limit => 10, order => 'size.desc', status => 'accepted', fields => $data } ) ];
     }
     
     return 1;

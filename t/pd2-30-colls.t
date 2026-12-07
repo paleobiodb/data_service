@@ -20,7 +20,7 @@ use strict;
 use feature 'unicode_strings';
 use feature 'fc';
 
-use Test::More tests => 19;
+use Test::More tests => 20;
 
 use lib qw(lib ../lib t);
 
@@ -1099,3 +1099,31 @@ subtest 'empty result' => sub {
     
     is( scalar(@refs), 0, "colls/refs gives no references for it" );
 };
+
+
+# Check the code 'prc' in the compact vocabulary, which gives the basis and precision of
+# the coordinates. [Added by Claude under the guidance of Michael McClennen: it was
+# always '__', because the fields were looked up under the wrong names.]
+
+subtest 'coordinate basis code' => sub {
+    
+    my %BASIS = ( 'stated in text' => 'T', 'based on nearby landmark' => 'L',
+		  'based on political unit' => 'P', 'estimated from map' => 'M',
+		  'unpublished field data' => 'U' );
+    my %PREC = ( degrees => 'D', minutes => 'M', seconds => 'S', map { $_ => $_ } 1..8 );
+    
+    my @r = $T->fetch_records("/colls/list.json?formation=Daohugou&show=loc&extids=no", "com");
+    my @p = $T->fetch_records("/colls/list.json?formation=Daohugou&show=loc&vocab=pbdb", "pbdb");
+    
+    my %p = map { $_->{collection_no} => $_ } @p;
+    
+    ok( @r && grep( { $_->{prc} ne '__' } @r ), "some collections have a code other than '__'" );
+    
+    my @bad = grep { my $q = $p{$_->{oid}};
+		     $_->{prc} ne ($BASIS{$q->{latlng_basis} // ''} // '_') .
+			 ($PREC{$q->{latlng_precision} // ''} // '_') } @r;
+    
+    ok( ! @bad, "each code gives the basis and precision" ) ||
+	diag("    for example $bad[0]{oid}: '$bad[0]{prc}'");
+};
+

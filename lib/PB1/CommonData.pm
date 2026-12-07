@@ -1,6 +1,10 @@
-# CollectionData
+# CommonData
 # 
 # A class that contains common routines for formatting and processing PBDB data.
+# 
+# [Changed by Claude under the guidance of Michael McClennen: data1.1 rework. The
+# operations run the data1.2 code, so the old query code was removed. Of the routines
+# listed for export, only generateAttribution existed.]
 # 
 # Author: Michael McClennen
 
@@ -12,7 +16,7 @@ use HTTP::Validate qw(:validators);
 
 use parent 'Exporter';
 
-our (@EXPORT_OK) = qw(generateAttribution generateReference generateRISReference);
+our (@EXPORT_OK) = qw(generateAttribution);
 
 use Moo::Role;
 
@@ -163,152 +167,6 @@ sub datetime_value {
     else
     {
 	return { error => "the value of {param} must be a valid date or date/time as defined by the MySQL database (was {value})" };
-    }
-}
-
-
-# generate_crmod_filters ( table_name )
-# 
-# Generate the proper filters to select records by date created/modified.
-
-sub generate_crmod_filters {
-
-    my ($request, $table_name, $tables_hash) = @_;
-    
-    my @filters;
-    
-    if ( my $dt = $request->clean_param('created_after') )
-    {
-	push @filters, "$table_name.created >= $dt";
-    }
-    
-    if ( my $dt = $request->clean_param('created_before') )
-    {
-	push @filters, "$table_name.created < $dt";
-    }
-    
-    if ( my $dt = $request->clean_param('modified_after') )
-    {
-	push @filters, "$table_name.modified >= $dt";
-    }
-    
-    if ( my $dt = $request->clean_param('modified_before') )
-    {
-	push @filters, "$table_name.modified < $dt";
-    }
-    
-    $tables_hash->{$table_name} = 1 if @filters && ref $tables_hash eq 'HASH';
-    
-    return @filters;
-}
-
-
-# generate_ent_filters ( table_name )
-# 
-# Generate the proper filters to select records by authorizer/enterer/modifier
-# name or number.
-
-sub generate_ent_filters {
-    
-    my ($request, $table_name, $tables_hash) = @_;
-    
-    my @filters;
-    
-    # First go through the parameters and figure out if we have names or
-    # identifiers.  Convert all names into identifiers.
-    
-    if ( my $value = $request->clean_param('authorized_by') )
-    {
-	push @filters, ent_filter($request, $table_name, 'authorizer_no', $value);
-    }
-    
-    if ( my $value = $request->clean_param('entered_by') )
-    {
-	push @filters, ent_filter($request, $table_name, 'enterer_no', $value);
-    }
-    
-    if ( my $value = $request->clean_param('modified_by') )
-    {
-	push @filters, ent_filter($request, $table_name, 'modifier_no', $value);
-    }
-    
-    if ( my $value = $request->clean_param('touched_by') )
-    {
-	push @filters, ent_filter($request, $table_name, 'touched', $value);
-    }
-    
-    $tables_hash->{$table_name} = 1 if @filters && ref $tables_hash eq 'HASH';
-        
-    return @filters;
-}
-
-
-sub ent_filter {
-    
-    my ($request, $tn, $param, $person_value) = @_;
-
-    my $dbh = $request->get_connection;
-    my @values = ref $person_value eq 'ARRAY' ? @$person_value : $person_value;
-    my @ids;
-    
-    # Go through each of the names in the list.  Any names we find get looked
-    # up in the database.
-    
-    foreach my $p ( @values )
-    {
-	if ( $p =~ /^\d+$/ )
-	{
-	    push @ids, $p;
-	}
-	
-	else
-	{
-	    my $quoted = $dbh->quote("$p%");
-	    my $values = $dbh->selectcol_arrayref("
-		SELECT person_no, name FROM person
-		WHERE name like $quoted or reversed_name like $quoted", { Columns => [1, 2] });
-	    
-	    if ( defined $values && @$values < 3 )
-	    {
-		push @ids, $values->[0];
-	    }
-	    
-	    elsif ( defined $values )
-	    {
-		my @ambiguous;
-		
-		while ( @$values )
-		{
-		    shift @$values;
-		    push @ambiguous, "'" . shift(@$values) . "'";
-		}
-		
-		my $list = join(', ', @ambiguous);
-		$request->add_warning("Ambiguous name: '$p' could match any of the following names: $list");
-	    }
-	    
-	    else
-	    {
-		$request->add_warning("Unknown name: '$p' is not a name known to this database");
-	    }
-	}
-    }
-    
-    # Now generate a filter expression using the ids.  If we have no
-    # identifiers, return a string which will select nothing.  This is the
-    # proper response because the client clearly wanted to filter by identifier.
-    
-    my $id_list = join(',', @ids);
-    return "$tn.authorizer_no = 0" unless $id_list;
-    
-    if ( $param eq 'touched' )
-    {
-	return "($tn.authorizer_no in ($id_list) or $tn.enterer_no in ($id_list) or $tn.modifier_no in ($id_list))";
-    }
-    
-    else
-    {
-	return "$tn.$param in ($id_list)";
     }
 }
 

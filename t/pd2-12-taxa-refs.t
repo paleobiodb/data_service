@@ -20,7 +20,7 @@ use strict;
 use feature 'unicode_strings';
 use feature 'fc';
 
-use Test::More tests => 25;
+use Test::More tests => 26;
 
 use lib qw(lib ../lib t);
 
@@ -1892,3 +1892,21 @@ subtest 'bad parameters' => sub {
     $T->ok_error_like(qr{you may not specify more than one of 'base_name', 'ref_id'},
 		      "byref with base_name and ref_id gets an error");
 };
+
+
+# Check that the editors of references are output, in JSON and in RIS. [Added by Claude
+# under the guidance of Michael McClennen: the query called them 'r_editors' and the
+# output block 'r_editor', so they were never output in JSON or text.]
+
+subtest 'editors' => sub {
+    
+    my @r = $T->fetch_records("/taxa/refs.json?base_name=Felidae&ref_type=taxonomy", "json");
+    
+    ok( grep( { $_->{eds} } @r ), "json: some references have editors" );
+    
+    my $response = $T->fetch_url("/taxa/refs.ris?base_name=Felidae&ref_type=taxonomy", "ris");
+    my $body = $response ? $response->decoded_content : '';
+    
+    ok( $body =~ /^A2  - /m, "ris: some references have editors" );
+};
+

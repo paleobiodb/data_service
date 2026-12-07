@@ -1,6 +1,55 @@
 This version of the data service is now B<obsolete>.  It will continue to be
 supported, but any new applications should be written to use L<version 1.2|/data1.2/>.
 
+<%# Added by Claude under the guidance of Michael McClennen: data1.1 rework. Since December
+    2026, every data1.1 operation runs the data1.2 code. %>
+=head2 RECENT CHANGES
+
+As of December 2026, this version of the data service runs on the same code as
+L<version 1.2|/data1.2/>. Requests take the same parameters as before, and the responses
+have the same form: the same field names, plain numeric identifiers, and (in JSON) values
+given as strings. The data in them is now the same that version 1.2 returns, so some
+values differ slightly from earlier responses. The most noticeable differences are:
+
+=over 4
+
+=item *
+
+The operation C<taxa/match> is no longer available.
+
+=item *
+
+The order C<plate> for occurrences and collections is no longer supported, and is ignored
+with a warning. The parameters C<exact> (for taxa) and C<taxon_actual> (for occurrences
+and collections) are ignored.
+
+=item *
+
+A name that has been replaced by another counts as valid, as in version 1.2. The
+attribution of a recombined species is given in parentheses.
+
+=item *
+
+With C<min_ma> and C<max_ma>, the time rule C<buffer> uses the same default buffer as
+version 1.2. With an interval, the buffer is the same as before.
+
+=item *
+
+There are now three levels of collection clusters, so the fields C<lv4> and C<lv5> are
+always empty.
+
+=item *
+
+The names of database contributors are given in full.
+
+=item *
+
+Several parameters and options that used to fail or have no effect now work as
+documented, for example C<show=paleoloc>, C<show=attr> and C<show=bin> for occurrences and
+collections, C<depth> and C<offset> for taxa, and the taxonomic ranks of C<occs/taxa>.
+
+=back
+
 =head2 DESCRIPTION
 
 The function of this data service is to provide programmatic access to the
@@ -17,11 +66,10 @@ accepted and the data fields returned by each.
 
 <% NODELIST %>
 
-For now, this service provides read-only access to the publicly
-available parts of the data. In the future, we plan to add an
-authentication module which will accept login credentials and will
-allow access to protected data, addition of new data, and modification
-of existing data.
+<%# Changed by Claude under the guidance of Michael McClennen: this version provides only
+    read-only access, and will not get the authentication and data entry of version 1.2. %>
+This version of the service provides read-only access to the publicly available parts of
+the data.
 
 =head2 USAGE
 
@@ -68,11 +116,14 @@ attribution.
 Each URL path accepts its own set of parameters as well as a set of L<special parameters|node:special>
 that control the form of the result.
 
-For now, the only HTTP requests that are accepted are GET requests. Once we allow authentication and data modification, these operations will be carried out by means of POST, PUT and DELETE requests.
+<%# Changed by Claude under the guidance of Michael McClennen: as above. %>
+Only GET requests are accepted.
 
 <% FORMAT_SECTION(opt_all=1, opt_extended=1) %>
 
-If an error occurs, the response body will be a L<JSON object|/data1.1/json_doc.html> if the URL path suffix is C<json>
+<%# Changed by Claude under the guidance of Michael McClennen: the link to the JSON format
+    page was broken. %>
+If an error occurs, the response body will be a L<JSON object|node:formats/json> if the URL path suffix is C<json>
 and HTML otherwise.  If the URL path suffix is not recognized, an error of type C<415 Unknown Media Type> will be returned.
 
 <% VOCAB_SECTION(opt_all=1, opt_extended=1) %>

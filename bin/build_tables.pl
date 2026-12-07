@@ -22,7 +22,7 @@ use ConsoleLog qw(initMessages
 use IntervalTables qw(loadIntervalData buildIntervalMap);
 use CollectionTables qw(buildCollectionTables buildStrataTables buildLithTables);
 use OccurrenceTables qw(buildOccurrenceTables buildTaxonSummaryTable buildOccIntervalMaps);
-use SpecimenTables qw(buildSpecimenTables);
+use SpecimenTables qw(buildSpecimenTables build_specelt_map);
 use TaxonTables qw(populateOrig
 		   buildTaxonTables rebuildAttrsTable
 		   buildTaxaCacheTables computeGenSp);
@@ -281,6 +281,20 @@ sub BuildTables {
     {
 	populateOrig($dbh);
 	buildTaxonTables($dbh, 'taxon_trees', $options);
+	
+	# [Added by Claude under the guidance of Michael McClennen: the specimen element
+	# map stores the tree sequence numbers of the taxa it refers to, which change when
+	# the taxonomy is rebuilt, so it is rebuilt too. It was only rebuilt by
+	# scripts/specimen_tables.pl, so specs/elements found the wrong elements after
+	# every taxonomy rebuild. An error here does not stop the other tables.]
+	
+	logMessage(1, "Building specimen element map");
+	
+	eval {
+	    build_specelt_map($dbh, 'taxon_trees');
+	};
+	
+	logMessage(1, "An error occurred during the specimen element map rebuild: $@") if $@;
     }
     
     

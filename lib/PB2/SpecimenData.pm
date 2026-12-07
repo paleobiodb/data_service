@@ -2002,7 +2002,13 @@ sub list_elements {
 	    $order_clause = 'element_name desc';
 	}
     }
-    
+
+    # [Added by Claude under the guidance of Michael McClennen: elements with the same
+    # name came back in an arbitrary order, which could differ between two requests
+    # selecting the same elements.]
+
+    $order_clause .= ', specelt_no';
+
     # Then construct the query.
     
     $request->{main_sql} = "

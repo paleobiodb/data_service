@@ -4,6 +4,9 @@
 # A class that returns information from the PaleoDB database about
 # bibliographic references.
 # 
+# [Changed by Claude under the guidance of Michael McClennen: data1.1 rework. The
+# operations run the data1.2 code, so the old query code was removed.]
+# 
 # Author: Michael McClennen
 
 use strict;
@@ -11,6 +14,7 @@ use strict;
 package PB1::ReferenceData;
 
 use HTTP::Validate qw(:validators);
+use PB1::Translate;		# [Added by Claude under the guidance of Michael McClennen]
 
 our (@REQUIRES_ROLE) = qw(PB1::CommonData);
 
@@ -243,340 +247,71 @@ sub initialize {
 
 
 
-# get ( )
+# get_ref_v12 ( )
 # 
-# Return information about a single reference.
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Answer
+# refs/single by running the data1.2 operation refs/single. An identifier that is not
+# found gives an empty result.
 
-sub get {
+sub get_ref_v12 {
     
-    my ($self) = @_;
+    my ($request) = @_;
     
-    # Get a database handle by which we can make queries.
+    my %params = ( extids => 'no', ref_id => $request->clean_param('id') );
     
-    my $dbh = $self->get_connection;
+    PB1::Translate::v12_refs_params($request, \%params);
     
-    # Make sure we have a valid id number.
+    my $r2 = PB1::Translate::v12_list_execute($request, 'refs/single.json', \%params) or return;
     
-    my $id = $self->clean_param('id');
-    
-    die "Bad identifier '$id'" unless defined $id and $id =~ /^\d+$/;
-    
-    # Determine which fields and tables are needed to display the requested
-    # information.
-    
-    $self->substitute_select( cd => 'r' );
-    
-    my $fields = $self->select_string;
-    
-    # Generate the main query.
-    
-    $self->{main_sql} = "
-	SELECT $fields
-	FROM refs as r
-        WHERE r.reference_no = $id
-	GROUP BY r.reference_no";
-    
-    print STDERR $self->{main_sql} . "\n\n" if $self->debug;
-    
-    $self->{main_record} = $dbh->selectrow_hashref($self->{main_sql});
-}
-
-
-# list ( )
-# 
-# Return information about one or more references.
-
-sub list {
-
-    my ($self) = @_;
-    
-    # Get a database handle by which we can make queries.
-
-    my $dbh = $self->get_connection;
-    
-    # Construct a list of filter expressions that must be added to the query
-    # in order to select the proper result set.
-    
-    my @filters = $self->generate_filters();
-    push @filters, $self->generate_crmod_filters('r');
-    push @filters, $self->generate_ent_filters('r');
-    
-    my $filter_string = join(' and ', @filters);
-    
-    # Select the order in which the results should be returned.  If none was
-    # specified, sort by the name of the primary author first and the
-    # publication year second.
-    
-    my $order = $self->generate_order_clause() || 'r.author1last, r.author1init';
-    
-    # If a query limit has been specified, modify the query accordingly.
-    
-    my $limit = $self->sql_limit_clause(1);
-    
-    # If we were asked to count rows, modify the query accordingly
-    
-    my $calc = $self->sql_count_clause;
-    
-    # Determine which fields and tables are needed to display the requested
-    # information.
-    
-    $self->substitute_select( cd => 'r' );
-    
-    my $fields = $self->select_string;
-    
-    my $join_list = $self->generate_join_list();
-    
-    $self->{main_sql} = "
-	SELECT $calc $fields
-	FROM refs as r
-		$join_list
-        WHERE $filter_string
-	GROUP BY r.reference_no
-	ORDER BY $order
-	$limit";
-    
-    print STDERR $self->{main_sql} . "\n\n" if $self->debug;
-    
-    # Then prepare and execute the main query.
-    
-    $self->{main_sth} = $dbh->prepare($self->{main_sql});
-    $self->{main_sth}->execute();
-    
-    # If we were asked to get the count, then do so
-    
-    $self->sql_count_rows;
+    if ( my $r = $r2->{main_record} )
+    {
+	PB2::CommonData::process_entnames($r2, $r) if $request->has_block('entname');
+	$request->{main_record} =
+	    PB1::Translate::v12_reference_record($r, $request->has_block('comments'));
+    }
     
     return 1;
 }
 
 
-# generate_filters ( )
+# list_refs_v12 ( )
 # 
-# Generate the necessary filter clauses to reflect the query parameters.
+# [Added by Claude under the guidance of Michael McClennen: data1.1 rework.] Answer
+# refs/list by running the data1.2 operation refs/list. Data1.1 sorted the references by
+# first author unless another order was given.
 
-sub generate_filters {
+sub list_refs_v12 {
     
-    my ($self, $tables_hash) = @_;
+    my ($request) = @_;
     
-    my $dbh = $self->get_connection;
-    my @filters;
+    my $valid = $request->{valid};
+    my %params = ( extids => 'no' );
     
-    if ( my $ids = $self->clean_param('id') )
+    my @ids = $request->clean_param_list('id');
+    $params{ref_id} = join(',', @ids) if @ids;
+    
+    PB1::Translate::v12_refs_params($request, \%params);
+    
+    foreach my $p ( qw(created_before created_after modified_before modified_after
+		       authorized_by entered_by modified_by touched_by) )
     {
-	if ( ref $ids eq 'ARRAY' )
-	{
-	    my $id_string = join(',', @$ids);
-	    push @filters, "r.reference_no in ($id_string)";
-	}
-	
-	elsif ( ref $ids )
-	{
-	    push @filters, "r.reference_no = 0";
-	}
-	
-	else
-	{
-	    push @filters, "r.reference_no = $ids";
-	}
+	my $v = $valid->value($p);
+	next unless defined $v && $v ne '';
+	$v = join(',', @$v) if ref $v eq 'ARRAY';
+	$v =~ s/^'(.*)'$/$1/;
+	$params{"refs_$p"} = $v;
     }
     
-    if ( my $year = $self->clean_param('year') )
-    {
-	if ( $year =~ /(\d+)\s*-/ )
-	{
-	    push @filters, "r.pubyr >= $1";
-	}
-	
-	if ( $year =~ /-\s*(\d+)/ )
-	{
-	    push @filters, "r.pubyr <= $1";
-	}
-	
-	if ( $year =~ /^(\d+)$/ )
-	{
-	    push @filters, "r.pubyr = $1";
-	}
-    }
+    my @order = map { s/^year/pubyr/r } $request->clean_param_list('order');
+    $params{order} = @order ? join(',', @order) : 'author';
     
-    if ( my $authorname = $self->clean_param('author') )
-    {
-	die "400 The value of 'author' must contain at least one letter (was '$authorname')\n"
-	    unless $authorname =~ qr{\w};
-	push @filters, $self->generate_auth_filter($authorname, 'author');
-    }
+    PB1::Translate::v12_special_params($request, \%params);
     
-    if ( my $authorname = $self->clean_param('primary') )
-    {
-	die "400 The value of 'primary' must contain at least one letter (was '$authorname')\n"
-	    unless $authorname =~ qr{\w};
-	push @filters, $self->generate_auth_filter($authorname, 'primary');
-    }
+    my $r2 = PB1::Translate::v12_list_execute($request, 'refs/list.json', \%params) or return;
     
-    if ( my $title = $self->clean_param('title') )
-    {
-	my $quoted = $dbh->quote("%$title%");
-	
-	push @filters, "r.reftitle like $quoted";
-    }
+    PB1::Translate::v12_take_refs($request, $r2);
     
-    if ( my $pubtitle = $self->clean_param('pubtitle') )
-    {
-	my $quoted = $dbh->quote("%$pubtitle%");
-	
-	push @filters, "r.pubtitle like $quoted";
-    }
-    
-    return @filters;
-}
-
-
-sub generate_auth_filter {
-
-    my ($self, $authorname, $selector) = @_;
-    
-    my ($firstname, $lastname, $initpat, $lastpat, $fullpat);
-    my @authfilters;
-    my $dbh = $self->get_connection;
-    
-    if ( $authorname =~ /(.*)[.] +(.*)/ )
-    {
-	$firstname = $1;
-	$lastname = $2;
-    }
-    
-    else
-    {
-	$lastname = $authorname;
-    }
-    
-    $lastname =~ s/%/[^,]*/g;
-    $lastname =~ s/_/[^,]/g;
-    
-    $lastpat = "^$lastname(,|\$)";
-    
-    if ( $firstname )
-    {
-	$initpat = "^$firstname";
-	$initpat =~ s/\./[.]/g;
-	    
-	$fullpat = "$firstname\[.][^,]* $lastname(,|\$)";
-    }
-    
-    else
-    {
-	$fullpat = "(^| )$lastname(,|\$)";
-    }
-    
-    my $initquote = $dbh->quote($initpat) if $initpat;
-    my $lastquote = $dbh->quote($lastpat);
-    my $fullquote = $dbh->quote($fullpat);
-    
-    if ( $initpat )
-    {
-	push @authfilters, "r.author1init rlike $initquote and r.author1last rlike $lastquote";
-	push @authfilters, "r.author2init rlike $initquote and r.author2last rlike $lastquote" unless $selector eq 'primary';
-	push @authfilters, "r.otherauthors rlike $fullquote" unless $selector eq 'primary';
-    }
-    
-    else
-    {
-	push @authfilters, "r.author1last rlike $lastquote";
-	push @authfilters, "r.author2last rlike $lastquote" unless $selector eq 'primary';
-	push @authfilters, "r.otherauthors rlike $fullquote" unless $selector eq 'primary';
-    }
-    
-    return '(' . join(' or ', @authfilters) . ')';
-}
-
-
-# generate_order_clause ( options )
-# 
-# Return the order clause for the list of references, or the empty string if
-# none was selected.  If the option 'rank_table' is true, then allow ordering
-# by the 'reference_rank' field in that table.  Otherwise, this option if specified results
-# in a dummy ordering by reference_no.
-
-sub generate_order_clause {
-    
-    my ($self, $options) = @_;
-    
-    $options ||= {};
-    
-    my $order = $self->clean_param('order');
-    my @terms = ref $order eq 'ARRAY' ? @$order : $order;
-    my @exprs;
-    
-    # Now generate the corresponding expression for each term.
-    
-    foreach my $term ( @terms )
-    {
-	my $dir = '';
-	next unless $term;
-	
-	if ( $term =~ /^(\w+)[.](asc|desc)$/ )
-	{
-	    $term = $1;
-	    $dir = $2;
-	}
-	
-	if ( $term eq 'author' )
-	{
-	    push @exprs, "r.author1last $dir, r.author1init $dir";
-	}
-	
-	elsif ( $term eq 'year' )
-	{
-	    push @exprs, "r.pubyr $dir";
-	}
-	
-	elsif ( $term eq 'pubtitle' )
-	{
-	    push @exprs, "r.pubtitle $dir",
-	}
-	
-	elsif ( $term eq 'rank' && $options->{rank_table} )
-	{
-	    $dir ||= 'desc';
-	    push @exprs, "$options->{rank_table}.reference_rank $dir";
-	}
-	
-	elsif ( $term eq 'rank' )
-	{
-	    $dir ||= 'desc';
-	    push @exprs, "r.reference_no $dir";
-	}
-	
-	elsif ( $term eq 'created' )
-	{
-	    $dir ||= 'desc';
-	    push @exprs, "r.reference_no $dir";
-	}
-	
-	elsif ( $term eq 'modified' )
-	{
-	    $dir ||= 'desc';
-	    push @exprs, "r.modified $dir";
-	}
-	
-	else
-	{
-	    die "400 bad value for parameter 'order': must be one of 'year', 'author', 'id', rank' with optional suffix '.asc' or '.desc' (was '$term')\n";
-	}
-    }
-    
-    return join(', ', @exprs);
-}
-
-
-# generate_join_list ( )
-# 
-# Return any extra joins that need to be joined to the query.
-
-sub generate_join_list {
-
-    my ($self, $tables_hash) = @_;
-    
-    return '';
+    return 1;
 }
 
 
