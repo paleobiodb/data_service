@@ -207,9 +207,12 @@ subtest 'list intervals' => sub {
 };
 
 
+# [Changed by Claude under the guidance of Michael McClennen: interval 4 no longer
+# exists, so the intervals are 1, 2 and 3.]
+
 subtest 'list specific' => sub {
 
-    my $list_json = $T->fetch_url("intervals/list.json?id=2,3,4",
+    my $list_json = $T->fetch_url("intervals/list.json?id=1,2,3",
 				  "list json request OK");
     
     unless ( $list_json )
@@ -231,7 +234,7 @@ subtest 'list specific' => sub {
     
     cmp_ok( scalar(@r1), '==', 3, 'found 3 records' );
     
-    ok( $found{2} && $found{3} && $found{4}, 'found requested records' );
+    ok( $found{1} && $found{2} && $found{3}, 'found requested records' );
 };
 
 

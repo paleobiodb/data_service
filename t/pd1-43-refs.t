@@ -21,7 +21,8 @@ use Tester;
 my $T = Tester->new({ prefix => 'data1.1' });
 
 
-# SEE ALSO: pb1-07-occs.t - tests txt and ris formats
+# SEE ALSO: pd1-22-occs.t - tests txt and ris formats (renamed from pb1-07-occs.t by Claude
+# under the guidance of Michael McClennen)
 
 # First define the values we will be using to check the collection operations.
 # These are representative taxa and collections from the database.

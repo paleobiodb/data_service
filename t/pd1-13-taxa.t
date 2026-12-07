@@ -33,10 +33,14 @@ my $TEST_NAME_3 = 'Felidae';
 my $TEST_NAME_3a = 'Felinae';
 my $TEST_NAME_3b = 'Machairodontinae';
 my $TEST_NAME_3c = 'Felis catus';
-my $TEST_NAME_3P = 'Aeluroidea';
+
+# [Changed by Claude under the guidance of Michael McClennen: the immediate parents of
+# these two families in the current classification. They were Aeluroidea and Canoidea.]
+
+my $TEST_NAME_3P = 'Feloidea';
 
 my $TEST_NAME_4 = 'Canidae';
-my $TEST_NAME_4P = 'Canoidea';
+my $TEST_NAME_4P = 'Carnivora';
 
 my $TEST_NAME_COMMON = 'Carnivora';
 
@@ -55,9 +59,11 @@ my @TEST_AUTO_1a = ("Caniformia", "canine");
 my $TEST_AUTO_2 = 't.rex';
 my @TEST_AUTO_2a = ("Tyrannosaurus rex", "Telmatornis rex");
 
+# [Changed by Claude under the guidance of Michael McClennen: the image is checked
+# against data1.2 instead of by its size, which changes whenever phylopic.org updates
+# the image. The icon images (taxa/icon) are no longer available.]
+
 my $TEST_IMAGE_1 = 910;
-my $TEST_IMAGE_SIZE_1a = 2047;
-my $TEST_IMAGE_SIZE_1b = 1302;
 
 my $t1 = { 'nam' => $TEST_NAME_1,
 	   'typ' => "txn",
@@ -611,14 +617,20 @@ subtest 'images' => sub {
     my $thumb = $T->fetch_url("taxa/thumb.png?id=$TEST_IMAGE_1",
 			      "image thumb request OK") || return;
     
-    my $thumb_length = length($thumb->content) || 0;
+    # [Changed by Claude under the guidance of Michael McClennen: a 64x64 PNG image,
+    # the same that data1.2 gives.]
     
-    cmp_ok($thumb_length, '==', $TEST_IMAGE_SIZE_1a, 'image thumb size');
+    my $content = $thumb->content // '';
     
-    my $icon = $T->fetch_url("taxa/icon.png?id=910",
-			     "image icon request OK") || return;
+    ok( $content =~ /^\x89PNG\r\n\x1a\n/, 'image thumb is a PNG image' );
     
-    my $icon_length = length($icon->content) || 0;
+    my ($width, $height) = unpack('NN', substr($content, 16, 8));
     
-    cmp_ok($icon_length, '==', $TEST_IMAGE_SIZE_1b, 'image icon size');
+    ok( $width == 64 && $height == 64, 'image thumb is 64x64' );
+    
+    my $T2 = Tester->new({ prefix => 'data1.2' });
+    my $thumb2 = $T2->fetch_url("taxa/thumb.png?id=$TEST_IMAGE_1",
+				"data1.2 image thumb request OK") || return;
+    
+    ok( $content eq $thumb2->content, 'image thumb is the same as data1.2' );
 };

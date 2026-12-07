@@ -139,6 +139,9 @@ my $r1t = { reference_no => $REF_ID_1,
 	    language => "English",
 	  };
 
+# [Changed by Claude under the guidance of Michael McClennen: the reference now has a
+# DOI.]
+
 my $r1r = "TY  - JOUR
 ID  - ref:38149
 AU  - Adams,A.L.
@@ -148,6 +151,7 @@ T2  - Quarterly Journal of the Geological Society, London
 VL  - 35
 SP  - 517-531
 LA  - English
+DO  - 10.1144/gsl.jgs.1879.035.01-04.35
 KW  - occ
 ER  - ";
 
