@@ -2578,8 +2578,6 @@ sub generate_taxa_list {
     {
 	$taxonomy->add_ancestry('taxa_list');
 	
-	# push @$sql_listref, "# call compute_ancestry_2";
-	
 	$sql = "UPDATE taxa_list as tl JOIN $tree_table as t using (orig_no)
 		SET tl.taxon_no = t.spelling_no
 		WHERE tl.taxon_no = 0";
