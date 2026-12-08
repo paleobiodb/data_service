@@ -78,7 +78,8 @@ die "Could not connect to database: $DBI::errstr\n" unless $pbdb;
 # Determine which update to perform based on @ARGV.
 
 # [Changed by Claude under the guidance of Michael McClennen: added 'empty-species',
-# 'unnamed-occs', 'orphan-reids', 'name-suffixes', and 'orphan-secrefs'.]
+# 'unnamed-occs', 'orphan-reids', 'name-suffixes', 'orphan-secrefs',
+# 'person-dates', and 'person-roles'.]
 
 our (%update_routine) = ( limestome => \&UpdateLimestome,
 			  'eodp-taxa' => \&UpdateEODPTaxa,
@@ -86,12 +87,15 @@ our (%update_routine) = ( limestome => \&UpdateLimestome,
 			  'unnamed-occs' => \&DeleteUnnamedOccs,
 			  'orphan-reids' => \&DeleteOrphanReids,
 			  'name-suffixes' => \&UpdateNameSuffixes,
-			  'orphan-secrefs' => \&DeleteOrphanSecondaryRefs );
+			  'orphan-secrefs' => \&DeleteOrphanSecondaryRefs,
+			  'person-dates' => \&UpdatePersonDates,
+			  'person-roles' => \&UpdatePersonRoles );
 
 # The updates that support --dry-run. [Added by Claude under the guidance of Michael
 # McClennen]
 
-our (%DRY_RUN) = ( 'name-suffixes' => 1, 'orphan-secrefs' => 1 );
+our (%DRY_RUN) = ( 'name-suffixes' => 1, 'orphan-secrefs' => 1, 'person-dates' => 1,
+		   'person-roles' => 1 );
 
 our (@do_update);
 
@@ -855,6 +859,161 @@ sub DeleteOrphanSecondaryRefs {
     FinishUpdate($edt);
 }
 
+
+
+# UpdatePersonDates ( )
+# 
+# [Added by Claude under the guidance of Michael McClennen.] Person records created by the
+# login system had no creation date, and most person records have no modification date,
+# so people/list could not select them by date. Classic now sets these dates. This
+# routine fills in the missing ones: the creation date from the login account (the
+# earliest one, if the person has more than one), and the modification date from the
+# creation date.
+
+sub UpdatePersonDates {
+    
+    say "\nFilling in the missing creation and modification dates of person records...\n";
+    
+    my $accounts = "SELECT person_no, min(date_created) as date_created
+		FROM $TABLE{WING_USERS} WHERE person_no > 0 GROUP BY person_no";
+    
+    my ($n_created) = DBRowQuery($pbdb, <<~END_SQL);
+	SELECT count(*) FROM $TABLE{PERSON_DATA} as p JOIN ($accounts) as u using (person_no)
+	WHERE p.created is null
+	END_SQL
+    
+    my ($n_modified) = DBRowQuery($pbdb, <<~END_SQL);
+	SELECT count(*) FROM $TABLE{PERSON_DATA} as p LEFT JOIN ($accounts) as u using (person_no)
+	WHERE p.modified is null and coalesce(p.created, u.date_created) is not null
+	END_SQL
+    
+    my ($n_left) = DBRowQuery($pbdb, <<~END_SQL);
+	SELECT count(*) FROM $TABLE{PERSON_DATA} as p LEFT JOIN ($accounts) as u using (person_no)
+	WHERE p.created is null and u.date_created is null
+	END_SQL
+    
+    say "    $n_created person records get a creation date from their login account.";
+    say "    $n_modified person records get a modification date from their creation date.";
+    say "    $n_left person records have no creation date and no login account; they are " .
+	"left as they are." if $n_left;
+    
+    if ( $opt_dry_run )
+    {
+	say "\nDry run: nothing was changed.";
+	return;
+    }
+    
+    DBCommand($pbdb, <<~END_SQL);
+	UPDATE $TABLE{PERSON_DATA} as p JOIN ($accounts) as u using (person_no)
+	SET p.created = u.date_created
+	WHERE p.created is null
+	END_SQL
+    
+    DBCommand($pbdb, <<~END_SQL);
+	UPDATE $TABLE{PERSON_DATA} as p
+	SET p.modified = p.created
+	WHERE p.modified is null and p.created is not null
+	END_SQL
+    
+    say "\nUpdate succeeded.";
+}
+
+
+# UpdatePersonRoles ( )
+# 
+# [Added by Claude under the guidance of Michael McClennen.] The person table used the
+# MyISAM engine, and its column 'role' was a set of old role names that did not include
+# 'enterer' or 'guest', so Classic stored an empty role for those. This routine changes
+# the engine to InnoDB and the column to the definition of the role in the login
+# accounts. The role of each person with a login account is copied from it. For the
+# others, a role including 'authorizer' or 'student' becomes that role, 'limited' or
+# 'technician' becomes 'enterer', and anything else becomes null.
+
+sub UpdatePersonRoles {
+    
+    say "\nChanging the person table to InnoDB, and its roles to those of the login accounts...\n";
+    
+    my ($user_db, $user_table) = split /[.]/, $TABLE{WING_USERS};
+    
+    my ($person_engine) = DBRowQuery($pbdb, <<~END_SQL);
+	SELECT engine FROM information_schema.tables
+	WHERE table_schema = database() and table_name = '$TABLE{PERSON_DATA}'
+	END_SQL
+    
+    my ($person_type) = DBRowQuery($pbdb, <<~END_SQL);
+	SELECT column_type FROM information_schema.columns
+	WHERE table_schema = database() and table_name = '$TABLE{PERSON_DATA}'
+	    and column_name = 'role'
+	END_SQL
+    
+    my ($user_type) = DBRowQuery($pbdb, <<~END_SQL);
+	SELECT column_type FROM information_schema.columns
+	WHERE table_schema = '$user_db' and table_name = '$user_table' and column_name = 'role'
+	END_SQL
+    
+    die "Could not find the definition of the role in $TABLE{WING_USERS}\n"
+	unless $user_type && $user_type =~ /^enum\(/;
+    
+    say "    The engine is $person_engine, and will be InnoDB.";
+    say "    The role is $person_type, and will be $user_type.";
+    
+    # The new role of each person: from the login account if there is one, otherwise from
+    # the old role. A value that is already one of the new roles is kept, so that this
+    # update can be run again.
+    
+    my $new_role = "if(u.person_no is not null, nullif(u.role, ''),
+	    case when p.role in ('guest', 'enterer') then p.role
+		 when find_in_set('authorizer', p.role) then 'authorizer'
+		 when find_in_set('student', p.role) then 'student'
+		 when find_in_set('limited', p.role) or find_in_set('technician', p.role)
+		     then 'enterer'
+		 else null end)";
+    
+    my $changes = DBHashQuery($pbdb, <<~END_SQL);
+	SELECT coalesce(p.role, 'null') as old_role, coalesce($new_role, 'null') as new_role,
+		u.person_no is not null as has_account, count(*) as n
+	FROM $TABLE{PERSON_DATA} as p LEFT JOIN $TABLE{WING_USERS} as u using (person_no)
+	GROUP BY old_role, new_role, has_account
+	HAVING old_role <> new_role
+	ORDER BY has_account desc, new_role, old_role
+	END_SQL
+    
+    my $total = 0;
+    
+    foreach my $row ( @$changes )
+    {
+	my $from = $row->{has_account} ? "from the login account" : "without a login account";
+	say "    '$row->{old_role}' becomes '$row->{new_role}' ($from): $row->{n}"
+	    if $opt_verbose || $opt_dry_run;
+	$total += $row->{n};
+    }
+    
+    say "    The role of $total person records will change.";
+    
+    if ( $opt_dry_run )
+    {
+	say "\nDry run: nothing was changed.";
+	return;
+    }
+    
+    # The role is first made a string, so that the old values can be converted.
+    
+    DBCommand($pbdb, <<~END_SQL);
+	ALTER TABLE $TABLE{PERSON_DATA} ENGINE = InnoDB,
+	    MODIFY role varchar(80) null default null
+	END_SQL
+    
+    DBCommand($pbdb, <<~END_SQL);
+	UPDATE $TABLE{PERSON_DATA} as p LEFT JOIN $TABLE{WING_USERS} as u using (person_no)
+	SET p.role = $new_role
+	END_SQL
+    
+    DBCommand($pbdb, <<~END_SQL);
+	ALTER TABLE $TABLE{PERSON_DATA} MODIFY role $user_type null default null
+	END_SQL
+    
+    say "\nUpdate succeeded.";
+}
 
 # normal_suffix ( suffix )
 # 
