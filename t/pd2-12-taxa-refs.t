@@ -20,7 +20,7 @@ use strict;
 use feature 'unicode_strings';
 use feature 'fc';
 
-use Test::More tests => 26;
+use Test::More tests => 27;
 
 use lib qw(lib ../lib t);
 
@@ -44,6 +44,8 @@ my $INTERVAL = 'Paleogene';		# an interval in which part of that subtree occurs
 my $IMMEDIATE = 'Hypsirophus';		# a genus that is a junior synonym of another
 my $COMMON_NAME = 'whale';		# the common name of a taxon, in English
 my $COMMON_TAXON = 'Cetacea';		# that taxon
+my $REF_WORD = 'carnivora';		# a word in many titles of references of $SUBTREE_1
+my $PUB_WORD = 'quaternary';		# a word in many titles of their publications
 
 # The values of the field 'rtp' (ref_type) in JSON output, for each value of the
 # parameter 'ref_type'. Each reference returned must have only these codes.
@@ -773,6 +775,90 @@ subtest 'publication filters' => sub {
     $T->ok_warning_like(qr{bad value 'foo' for 'pub_type'}, "bad pub_type gets a warning");
     $T->ok_no_records("bad pub_type returns no records");
 };
+
+
+# Check the parameters 'ref_match' and 'pub_match', which select references using the
+# fulltext indices. They must select the references of the base that refs/list selects
+# with the same parameter, with the same relevance scores, and by default in the order
+# of those scores. [Added by Claude under the guidance of Michael McClennen:
+# taxa/refs did not accept these parameters, which the refs app sends.]
+
+subtest 'fulltext matching' => sub {
+    
+    my @base = $T->fetch_records("/taxa/refs.json?base_name=$SUBTREE_1", "base");
+    
+    return unless @base;
+    
+    my @base_ids = field_values('oid', @base);
+    my %matched;
+    
+    foreach my $p ( [ 'ref_match', $REF_WORD ], [ 'pub_match', $PUB_WORD ] )
+    {
+	my ($param, $word) = @$p;
+	
+	my @r = $T->fetch_records("/taxa/refs.json?base_name=$SUBTREE_1&$param=$word" .
+				  "&show=relevance", "$param");
+	my @all = $T->fetch_records("/refs/list.json?$param=$word&show=relevance&limit=all",
+				    "refs/list with $param");
+	
+	my %score = map { $_->{oid} => $_->{rsc} } @all;
+	
+	cmp_ok( scalar(@r), '>', 0, "$param found references" );
+	same_set_ok( [ field_values('oid', @r) ], [ grep { defined $score{$_} } @base_ids ],
+		     "$param selects the references of the base that refs/list selects" );
+	
+	# The relevance scores are the same as from refs/list, and are the default order.
+	
+	my @scores = field_values('rsc', @r);
+	my @wrong = grep { ($score{$_->{oid}} // -1) != ($_->{rsc} // -2) } @r;
+	
+	ok( ! @wrong, "$param gives the relevance scores that refs/list gives" ) ||
+	    diag("    for example '$wrong[0]{oid}'");
+	is_deeply( \@scores, [ sort { $b <=> $a } @scores ],
+		   "$param orders the references by relevance, highest first" );
+	
+	$matched{$param} = { map { $_->{oid} => 1 } @r };
+    }
+    
+    # Both together select the references that each selects.
+    
+    my @r1 = $T->fetch_records("/taxa/refs.json?base_name=$SUBTREE_1" .
+			       "&ref_match=$REF_WORD&pub_match=$PUB_WORD", "both", { no_records_ok => 1 });
+    
+    same_set_ok( [ field_values('oid', @r1) ],
+		 [ grep { $matched{ref_match}{$_} && $matched{pub_match}{$_} } @base_ids ],
+		 "ref_match and pub_match together select the references that both select" );
+    
+    # Another order can be given, and 'relevance.asc' reverses the default.
+    
+    my @r2 = $T->fetch_records("/taxa/refs.json?base_name=$SUBTREE_1&ref_match=$REF_WORD" .
+			       "&order=pubyr", "order=pubyr");
+    my @r3 = $T->fetch_records("/taxa/refs.json?base_name=$SUBTREE_1&ref_match=$REF_WORD" .
+			       "&show=relevance&order=relevance.asc", "order=relevance.asc");
+    
+    my @years = field_values('pby', @r2);
+    my @scores = field_values('rsc', @r3);
+    
+    is_deeply( \@years, [ sort { $b <=> $a } @years ], "order=pubyr overrides the default" );
+    is_deeply( \@scores, [ sort { $a <=> $b } @scores ],
+	       "order=relevance.asc orders by relevance, lowest first" );
+    
+    # A value without a letter, or one of these with the corresponding title parameter,
+    # gets an error.
+    
+    $T->fetch_nocheck("/taxa/refs.json?base_name=$SUBTREE_1&ref_match=123", "no letter");
+    
+    $T->ok_response_code('400', "ref_match without a letter gets a 400 response");
+    $T->ok_error_like(qr{must contain at least one letter}, "and an error");
+    
+    $T->fetch_nocheck("/taxa/refs.json?base_name=$SUBTREE_1&pub_match=$PUB_WORD" .
+		      "&pub_title=%journal%", "pub_match and pub_title");
+    
+    $T->ok_response_code('400', "pub_match with pub_title gets a 400 response");
+    $T->ok_error_like(qr{you may not specify more than one of 'pub_title', 'pub_match'},
+		      "and an error");
+};
+
 
 
 # Check the parameters that select references by the taxa they are associated with. Every
