@@ -185,6 +185,9 @@ my (%REF_OPTION) = ( ref_type => 1,
 		     ref_touched_by => 1,
 		     ref_filters => 1,
 		     ref_tables => 1,
+		     # [Added by Claude under the guidance of Michael McClennen: an SQL expression
+		     # giving the relevance score of each reference, as 'r_relevance'.]
+		     relevance => 1,
 		     # [Added by Claude under the guidance of Michael McClennen]
 		     count_id => 1,
 		     no_stream => 1 );
@@ -2373,6 +2376,12 @@ sub list_associated {
 	my $fieldspec = $options->{fields} || 'REF_DATA';
 	my @fields = $taxonomy->generate_fields($fieldspec, $outer_tables);
 	push @fields, "group_concat(distinct ref_type) as ref_type";
+	
+	# [Added by Claude under the guidance of Michael McClennen: the relevance score, if
+	# an expression for it was given, for output and for the order 'relevance'.]
+	
+	push @fields, "$options->{relevance} as r_relevance" if $options->{relevance};
+	
 	my $query_fields = join ', ', @fields;
 	
 	$query_fields = 'base.reference_no' if $return_type eq 'id';
@@ -5422,6 +5431,20 @@ sub ref_order {
 	elsif ( $order eq 'rank.asc' )
 	{
 	    push @clauses, "count(*) asc";
+	}
+	
+	# [Added by Claude under the guidance of Michael McClennen: 'relevance' orders the
+	# references by the score given by the option 'relevance', highest first. Without
+	# that option, it is ignored.]
+	
+	elsif ( $order eq 'relevance' || $order eq 'relevance.desc' )
+	{
+	    push @clauses, "$options->{relevance} desc" if $options->{relevance};
+	}
+	
+	elsif ( $order eq 'relevance.asc' )
+	{
+	    push @clauses, "$options->{relevance} asc" if $options->{relevance};
 	}
 	
 	else

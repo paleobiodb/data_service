@@ -44,11 +44,11 @@ sub initialize {
 	{ value => 'both' },
 	    "If this option is specified, show both the formatted reference and",
 	    "the individual fields",
-	# [Changed by Claude under the guidance of Michael McClennen: the operations
-	# that accept these parameters are now named.]
+	# [Changed by Claude under the guidance of Michael McClennen: the operations that
+	# accept these parameters are named. taxa/refs now accepts them too.]
 	{ value => 'relevance', maps_to => '1.2:refs:relevance' },
 	    "For queries with the 'ref_match' or 'pub_match' parameter, show the relevance score.",
-	    "These parameters are accepted only by L<refs/list|node:refs/list>.",
+	    "These parameters are accepted by L<refs/list|node:refs/list> and L<taxa/refs|node:taxa/refs>.",
 	{ value => 'authorlist' },
 	    "Show a single list of authors instead of separate fields",
 	{ value => 'attr' },
@@ -359,10 +359,12 @@ sub initialize {
 	# [Changed by Claude under the guidance of Michael McClennen: the operations
 	# that accept 'ref_match' and 'pub_match' are now named. Elsewhere this value
 	# is ignored, with a warning.]
+	# [Changed by Claude under the guidance of Michael McClennen: taxa/refs now accepts
+	# 'ref_match' and 'pub_match' too.]
 	{ value => 'relevance' },
 	    "Results are ordered by relevance score. This is the default for queries",
-	    "that include either 'ref_match' or 'pub_match', which are accepted only by",
-	    "L<refs/list|node:refs/list>.",
+	    "that include either 'ref_match' or 'pub_match', which are accepted by",
+	    "L<refs/list|node:refs/list> and L<taxa/refs|node:taxa/refs>.",
 	{ value => 'relevance.asc', undocumented => 1 },
 	{ value => 'relevance.desc', undocumented => 1 },
 	# [Changed by Claude under the guidance of Michael McClennen: the direction is

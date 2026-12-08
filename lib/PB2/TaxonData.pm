@@ -1757,6 +1757,21 @@ sub initialize {
 	">>You can use the following parameters in addition to (or instead of) the ones above,",
 	"to select references with particular authors, published within a specified range of years, etc.:",
 	{ allow => '1.2:refs:aux_selector' },
+	# [Added by Claude under the guidance of Michael McClennen: the refs app sends
+	# these parameters with a taxon name, and they were rejected.]
+	{ optional => 'ref_match', valid => MATCH_VALUE('.*\p{L}.*'),
+	  errmsg => "the value of {param} must contain at least one letter (was {value})" },
+	    "Select references whose title matches the specified word or words, as with",
+	    "L<refs/list|node:refs/list>.  You can use the operators '+', '-', '>', and '<',",
+	    "and you can use parentheses and double quote marks.  As there, the results are",
+	    "ordered by relevance unless you specify a different order.",
+	{ at_most_one => ['ref_title', 'ref_match'] },
+	{ optional => 'pub_match', valid => MATCH_VALUE('.*\p{L}.*'),
+	  errmsg => "the value of {param} must contain at least one letter (was {value})" },
+	    "Select references from publications whose title matches the specified word",
+	    "or words, as with L<refs/list|node:refs/list>.  You can use the same operators",
+	    "as with B<C<ref_match>>.",
+	{ at_most_one => ['pub_title', 'pub_match'] },
 	">>The following parameters further filter the list of selected records:",
 	{ allow => '1.2:taxa:filter' },
 	{ allow => '1.2:common:select_taxa_crmod' },
@@ -2476,6 +2491,34 @@ sub list_associated {
     # the taxa and the references or opinions, so it is applied by Taxonomy.pm.]
     
     my @ref_filters = $request->generate_ref_filters(undef, { no_published => 1 });
+    
+    # [Added by Claude under the guidance of Michael McClennen: for taxa/refs, the
+    # parameters 'ref_match' and 'pub_match' select references using the fulltext
+    # indices, with the same threshold as refs/list. As there, the relevance score is the
+    # sum of the scores, and is the default order.]
+    
+    if ( $arg eq 'refs' )
+    {
+	my @scores;
+	
+	if ( my $refmatch = $request->clean_param('ref_match') )
+	{
+	    push @scores, "match(r.reftitle) against(" . $dbh->quote($refmatch) . ")";
+	}
+	
+	if ( my $pubmatch = $request->clean_param('pub_match') )
+	{
+	    push @scores, "match(r.pubtitle) against(" . $dbh->quote($pubmatch) . ")";
+	}
+	
+	if ( @scores )
+	{
+	    push @ref_filters, map { "$_ > 5" } @scores;
+	    $options->{relevance} = '(' . join(' + ', @scores) . ')';
+	    $options->{order} ||= ['relevance.desc'];
+	}
+    }
+    
     $options->{extra_filters} = \@ref_filters if @ref_filters;
     
     # Delete unused reference count fields.
@@ -3016,8 +3059,11 @@ sub generate_query_options {
 	    # [Changed by Claude under the guidance of Michael McClennen: 'rank' was
 	    # documented but not recognized.]
 	    
+	    # [Changed by Claude under the guidance of Michael McClennen: 'relevance', for
+	    # taxa/refs with 'ref_match' or 'pub_match'.]
+	    
 	    elsif ( $term eq 'pubyr' || $term eq 'created' || $term eq 'modified' ||
-		    $term eq 'rank' )
+		    $term eq 'rank' || $term eq 'relevance' )
 	    {
 		$dir ||= 'desc';
 	    }
