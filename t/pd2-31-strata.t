@@ -19,7 +19,7 @@ use strict;
 use feature 'unicode_strings';
 use feature 'fc';
 
-use Test::More tests => 10;
+use Test::More tests => 11;
 
 use List::Util qw(sum max min);
 
@@ -222,6 +222,94 @@ subtest 'name' => sub {
     
     $T->ok_response_code('200', "formation=$formation( gets a 200 response");
 };
+
+
+# Check the parameter 'strat' of colls/list with names of more than one rank. The names
+# of each rank are combined with 'or', and the ranks with 'and', so that a group and a
+# formation select the collections of that formation in that group. A name without a
+# rank must match a name of any rank. All of the names were combined with 'or'.
+
+subtest 'strat with several ranks' => sub {
+    
+    my @group = $T->fetch_records("/colls/list.json?strat=$GROUP gp&show=strat", "group");
+    
+    return unless @group;
+    
+    # Use the formation of the group with the most collections, and a formation that is
+    # not in the group.
+    
+    my %count;
+    
+    $count{$_->{sfm}}++ foreach grep { $_->{sfm} } @group;
+    
+    my ($formation) = sort { $count{$b} <=> $count{$a} || $a cmp $b } keys %count;
+    my $in_formation = sub { fc($_[0]{sfm} // '') =~ /\Q@{[fc $_[1]]}/ };
+    
+    my ($other) = grep { my $f = $_; ! grep { $in_formation->($_, $f) } @group }
+	@FORMATIONS;
+    
+    my @both = $T->fetch_records("/colls/list.json?strat=$GROUP gp,$formation fm&show=strat",
+				 "group and formation");
+    
+    my @expected = grep { $in_formation->($_, $formation) } @group;
+    
+    is_deeply( [ sort map { $_->{oid} } @both ], [ sort map { $_->{oid} } @expected ],
+	       "a group and a formation select the collections of the formation in the group" );
+    
+    cmp_ok( scalar(@both), '<', scalar(@group), "which are fewer than those of the group" );
+    
+    my @reversed = $T->fetch_records("/colls/list.json?strat=$formation fm,$GROUP gp",
+				     "formation and group");
+    
+    is_deeply( [ sort map { $_->{oid} } @reversed ], [ sort map { $_->{oid} } @both ],
+	       "the order of the names does not matter" );
+    
+    my @none = fetch_any("/colls/list.json?strat=$GROUP gp,$other fm", "other formation");
+    
+    is( scalar(@none), 0, "a group and a formation that is not in it select nothing" );
+    
+    # A name without a rank may match the group.
+    
+    my @any = $T->fetch_records("/colls/list.json?strat=$GROUP,$formation fm&show=strat",
+				"name without a rank");
+    
+    all_ok( \@any, sub { $in_formation->($_[0], $formation) &&
+			     fc(stratum($_[0])) =~ /\Q@{[fc $GROUP]}/ },
+	    "a name without a rank and a formation must both match" );
+    
+    cmp_ok( scalar(@any), '>=', scalar(@both), "and include the group and formation" );
+    
+    # Two formations are still combined with 'or'.
+    
+    my ($f1, $f2) = @FORMATIONS;
+    
+    my ($n1, $n2, $n12) = map { strat_count("strat=$_") }
+	("$f1 fm", "$f2 fm", "$f1 fm,$f2 fm");
+    
+    is( $n12, $n1 + $n2, "two formations select the collections of either" );
+    
+    # A negated list excludes the collections that match all of its ranks.
+    
+    my ($all, $pos, $neg) = map { strat_count("cc=US$_") }
+	("", "&strat=$GROUP gp,$formation fm", "&strat=!$GROUP gp,$formation fm");
+    
+    is( $neg, $all - $pos, "a negated group and formation exclude only their collections" );
+};
+
+
+# Return the number of collections that colls/list selects with the specified parameters.
+
+sub strat_count {
+    
+    my ($params) = @_;
+    
+    local $Test::Builder::Level = $Test::Builder::Level + 1;
+    
+    $T->fetch_nocheck("/colls/list.json?$params&limit=0&rowcount", $params);
+    
+    return $T->get_meta('last', 'records_found');
+}
+
 
 
 # Check the geographic selection, by bounding box and by 'loc'.
