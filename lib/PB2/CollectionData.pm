@@ -1546,13 +1546,18 @@ sub initialize {
 	{ param => 'strat', valid => ANY_VALUE, list => ',' },
 	    # [Changed by Claude under the guidance of Michael McClennen: the text says
 	    # that a name may match any part of a stratum name.]
+	    # [Changed by Claude under the guidance of Michael McClennen: the text says how
+	    # names of different ranks are combined.]
 	    "Return only records that fall within the named geological stratum or strata.  You",
 	    "may specify more than one, separated by commas.  A name may match any part of a",
 	    "stratum name.  Names may include the standard",
 	    "SQL wildcards C<%> and C<_>, and may be followed by any of",
 	    "'fm', 'gp', 'mbr'.  If none of these suffixes is given, then all matching",
-	    "stratigraphic names will be selected.  If the parameter value begins with C<!>,",
-	    "then records associated with this stratum or strata are excluded instead of included.",
+	    "stratigraphic names will be selected.  A record must match one of the groups given,",
+	    "one of the formations given, one of the members given, and one of the names given",
+	    "without a suffix.  For example, C<Morrison fm,Brushy Basin mbr> selects records",
+	    "from the Brushy Basin Member of the Morrison Formation.  If the parameter value",
+	    "begins with C<!>, then records that match are excluded instead of included.",
 	    "Note that this parameter is resolved through",
 	    "string matching only.  Stratigraphic nomenclature is not currently standardized in",
 	    "the database, so misspellings may occur.", 
@@ -3143,16 +3148,23 @@ sub generateStrataFilters {
 # $param gives the name of the parameter for the warning, which was always 'strat'. The
 # characters of each name that have a meaning in a regular expression are escaped, so
 # that they match themselves. A name such as 'Hell(' got a 500 response.]
+# 
+# [Added by Claude under the guidance of Michael McClennen: if the optional argument
+# $combine is 'and', the names of each rank are combined with 'or', and the resulting
+# clauses for groups, formations and members are combined with 'and', so that a
+# collection must match one of the names given for each rank. The names without a rank
+# make one more clause, which matches any rank. Otherwise all of the clauses are combined
+# with 'or', as before.]
 
 sub generate_stratname_filter {
     
-    my ($request, $mt, $names_ref, $rank, $param) = @_;
+    my ($request, $mt, $names_ref, $rank, $param, $combine) = @_;
     
     $param ||= 'strat';
     
     my $dbh = $request->get_connection;
     
-    my (@groups, @formations, @members, @clauses, $negate);
+    my (@groups, @formations, @members, @any_rank, @clauses, $negate);
 
     $negate = '';
     
@@ -3216,6 +3228,11 @@ sub generate_stratname_filter {
 	    push @members, $name;
 	}
 
+	elsif ( $combine && $combine eq 'and' )
+	{
+	    push @any_rank, $name;
+	}
+	
 	else
 	{
 	    push @groups, $name;
@@ -3244,13 +3261,23 @@ sub generate_stratname_filter {
 	
 	push @clauses, "cs.member rlike $regex";
     }
+    
+    if ( @any_rank )
+    {
+	my $regex = $dbh->quote(join('|', @any_rank));
+	
+	push @clauses, "(cs.grp rlike $regex or cs.formation rlike $regex or " .
+	    "cs.member rlike $regex)";
+    }
 
     unless ( @clauses )
     {
 	push @clauses, "cs.grp = '_NOTHING_'";
     }    
     
-    my $clause = "${negate}(" . join( ' or ', @clauses ) . ')';
+    my $operator = $combine && $combine eq 'and' ? ' and ' : ' or ';
+    
+    my $clause = "${negate}(" . join( $operator, @clauses ) . ')';
     
     return $clause;
 }
@@ -5197,11 +5224,12 @@ sub generateMainFilters {
 	$tables->{non_summary} = 1;
     }
     
-    # Check for parameter 'strat'.
+    # Check for parameter 'strat'. [Changed by Claude under the guidance of Michael
+    # McClennen: names of different ranks are combined with 'and'.]
     
     if ( my @strata = $request->clean_param_list('strat') )
     {
-	push @filters, $request->generate_stratname_filter('cs', \@strata);
+	push @filters, $request->generate_stratname_filter('cs', \@strata, undef, 'strat', 'and');
 	$tables->{cs} = 1;
 	$tables->{c} = 1;
 	$tables->{non_summary} = 1;
