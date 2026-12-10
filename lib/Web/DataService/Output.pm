@@ -2147,10 +2147,15 @@ sub _generate_compound_result {
     
     my $encoding_required = $ds->{backend_plugin}->encoding_required($ds, $request);   
     
-    # If we have an explicit result list, then we know the count.
+    # If we have an explicit result list, then we know the count. [Changed by Claude under
+    # the guidance of Michael McClennen: unless the operation method set the count with
+    # set_result_count. A method that applies the limit and offset itself, such as
+    # taxa/list with 'match_name', returns only one page of records, and the count was
+    # replaced by the length of that page. The number returned was then computed from it,
+    # so that with an offset the page came out short or empty.]
     
     $request->{result_count} = scalar(@{$request->{main_result}})
-	if ref $request->{main_result};
+	if ref $request->{main_result} && ! defined $request->{result_count};
     
     # Determing if PSGI streaming is supported.
     
