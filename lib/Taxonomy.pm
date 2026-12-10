@@ -129,6 +129,10 @@ my (%TAXON_OPTION) = ( rank => 1,
 		       exclude => 1,
 		       min_pubyr => 1,
 		       max_pubyr => 1,
+		       # [Added by Claude under the guidance of Michael McClennen]
+		       taxon_author => 1,
+		       taxon_min_pubyr => 1,
+		       taxon_max_pubyr => 1,
 		       min_modyr => 1, 
 		       max_modyr => 1,
 		       reference_no => 1,
@@ -4370,29 +4374,43 @@ sub taxon_filters {
 	}	
     }
     
-    if ( $options->{min_pubyr} || $options->{max_pubyr} )
+    # [Changed by Claude under the guidance of Michael McClennen: the options are
+    # 'taxon_min_pubyr' and 'taxon_max_pubyr', set from the parameter 'taxon_pubyr'.
+    # ref_filters takes 'min_pubyr' and 'max_pubyr' as the years of the references.]
+    
+    if ( $options->{taxon_min_pubyr} || $options->{taxon_max_pubyr} )
     {
 	$tables_ref->{v} = 1;
 	
-	if ( $options->{min_pubyr} =~ qr{ ^ [0-9]+ $ }xs )
+	if ( $options->{taxon_min_pubyr} =~ qr{ ^ [0-9]+ $ }xs )
 	{
-	    push @filters, "v.pubyr >= '$options->{min_pubyr}'";
+	    push @filters, "v.pubyr >= '$options->{taxon_min_pubyr}'";
 	}
 	
-	elsif ( defined $options->{min_pubyr} && $options->{min_pubyr} ne '' )
+	elsif ( defined $options->{taxon_min_pubyr} && $options->{taxon_min_pubyr} ne '' )
 	{
-	    croak "bad value '$options->{min_pubyr}' for option 'min_pubyr'\n";
+	    croak "bad value '$options->{taxon_min_pubyr}' for option 'taxon_min_pubyr'\n";
 	}
 	
-	if ( $options->{max_pubyr} =~ qr{ ^ [0-9]+ $ }xs )
+	if ( $options->{taxon_max_pubyr} =~ qr{ ^ [0-9]+ $ }xs )
 	{
-	    push @filters, "v.pubyr <= '$options->{max_pubyr}'";
+	    push @filters, "v.pubyr <= '$options->{taxon_max_pubyr}'";
 	}
 	
-	elsif ( defined $options->{max_pubyr} && $options->{max_pubyr} ne '' )
+	elsif ( defined $options->{taxon_max_pubyr} && $options->{taxon_max_pubyr} ne '' )
 	{
-	    croak "bad value '$options->{max_pubyr}' for option 'max_pubyr'\n";
+	    croak "bad value '$options->{taxon_max_pubyr}' for option 'taxon_max_pubyr'\n";
 	}
+    }
+    
+    # [Added by Claude under the guidance of Michael McClennen: the option 'taxon_author'
+    # selects the names attributed to any of the given authors, matched as for opinions.]
+    
+    if ( $options->{taxon_author} )
+    {
+	$tables_ref->{v} = 1;
+	
+	push @filters, author_filter($taxonomy->{dbh}, 'v.author', $options->{taxon_author});
     }
     
     # [Changed by Claude under the guidance of Michael McClennen: if 'published_alias' is
@@ -4686,39 +4704,59 @@ sub opinion_filters {
 	}
     }
     
+    # [Changed by Claude under the guidance of Michael McClennen: the filter is made by
+    # author_filter below, which taxon_filters also uses for 'taxon_author'.]
+    
     if ( $options->{op_author} )
     {
-	my (@authors) = ref $options->{op_author} eq 'ARRAY' ? @{$options->{op_author}} : '';
-	
-	my @author_filters;
-	
-	foreach my $a ( @authors )
-	{
-	    next unless $a && $a =~ /\w/;
-	    
-	    if ( $a =~ / and | et al[.]/s )
-	    {
-		my $quoted = $dbh->quote($a);
-		push @author_filters, "o.author like $quoted";
-	    }
-	    
-	    else
-	    {
-		$a =~ s/%/.*/g;
-		$a =~ s/_/./g;
-		my $quoted = $dbh->quote("^$a\$|^$a and |^$a et al| and $a\$");
-		push @author_filters, "o.author rlike $quoted";
-	    }
-	}
-	
-	push @author_filters, "o.author = 'SELECT_NONE'" unless @author_filters;
-	
-	push @filters, '(' . join(' or ', @author_filters) . ')';
+	push @filters, author_filter($dbh, 'o.author', $options->{op_author});
     }
     
     # push @filters, $taxonomy->common_filters('oo', 'ops', $options, $tables_ref);
     
     return @filters;
+}
+
+
+# author_filter ( dbh, column, authors )
+# 
+# Return an SQL expression that selects the records whose author, in the specified column,
+# matches any of the names in the given list. A name that includes 'and' or 'et al.' must
+# match the whole value, with '%' and '_' as wildcards. Any other name is a last name,
+# which must be the only author, the first of two or more, or the second of two. The
+# column holds values such as 'Marsh', 'Kozur and Mostler', or 'Pessagno et al.'.
+# [Added by Claude under the guidance of Michael McClennen: taken from opinion_filters.]
+
+sub author_filter {
+    
+    my ($dbh, $column, $authors) = @_;
+    
+    my (@authors) = ref $authors eq 'ARRAY' ? @$authors : '';
+    
+    my @author_filters;
+    
+    foreach my $a ( @authors )
+    {
+	next unless $a && $a =~ /\w/;
+	
+	if ( $a =~ / and | et al[.]/s )
+	{
+	    my $quoted = $dbh->quote($a);
+	    push @author_filters, "$column like $quoted";
+	}
+	
+	else
+	{
+	    $a =~ s/%/.*/g;
+	    $a =~ s/_/./g;
+	    my $quoted = $dbh->quote("^$a\$|^$a and |^$a et al| and $a\$");
+	    push @author_filters, "$column rlike $quoted";
+	}
+    }
+    
+    push @author_filters, "$column = 'SELECT_NONE'" unless @author_filters;
+    
+    return '(' . join(' or ', @author_filters) . ')';
 }
 
 

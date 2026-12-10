@@ -904,9 +904,12 @@ sub initialize {
 	{ output => 'comments', com_name => 'ocm' },
 	    "Comments on this diagnosis, if any.");
     
+    # [Changed by Claude under the guidance of Michael McClennen: the block
+    # '1.2:opinions:basis' was included, but there is none. The field 'basis' is output
+    # by '1.2:opinions:basic' with 'show=basis' or 'show=full'.]
+    
     $ds->define_block('1.2:opinions:full_info' =>
 	{ include => '1.2:opinions:attr' },
-	{ include => '1.2:opinions:basis' },
 	{ include => '1.2:opinions:pages' },
 	{ include => '1.2:opinions:diagnosis' },
 	{ include => '1.2:refs:attr' });
@@ -1545,6 +1548,18 @@ sub initialize {
 	{ optional => 'extant', valid => BOOLEAN_VALUE },
 	    "Select only extant or non-extant taxa.",
 	    "Accepted values are: C<B<yes>>, C<B<no>>.",
+	# [Added by Claude under the guidance of Michael McClennen]
+	{ optional => 'taxon_author', valid => ANY_VALUE },
+	    "Select only taxonomic names attributed to the specified author. This parameter",
+	    "accepts last names, matched against the attribution of each name: the name must",
+	    "be the only author, the first of two or more, or the second of two. A value",
+	    "including C<and> or C<et al.> must match the whole attribution, for example",
+	    "C<Kozur and Mostler>. The wildcards C<%> and C<_> may be used. You can specify",
+	    "more than one author separated by commas, in which case names which match any",
+	    "of them will be selected.",
+	{ optional => 'taxon_pubyr', valid => ANY_VALUE },
+	    "Select only taxonomic names published during the indicated year or range of",
+	    "years, for example C<1877> or C<1870-1879>.",
 	{ optional => 'pres', valid => '1.2:taxa:preservation', split => qr{[\s,]+} },
 	    "This parameter indicates whether to select",
 	    "ichnotaxa, form taxa, or regular taxa.  The default is C<B<all>>, which will select",
@@ -2884,7 +2899,6 @@ sub generate_query_options {
     # Now check for author & publication date
     
     # my $op_status = $request->clean_param('op_status');
-    my $pubyr = $request->clean_param('op_pubyr');
     my $author = $request->clean_param('op_author');
     
     # if ( $op_status )
@@ -2893,23 +2907,11 @@ sub generate_query_options {
     # 	print STDERR "OP STATUS: $op_status\n";
     # }
     
-    my ($min_pubyr, $max_pubyr);
+    # [Changed by Claude under the guidance of Michael McClennen: the year or range is
+    # parsed by pubyr_range below, which is also used for 'taxon_pubyr'. The error message
+    # named the parameter 'published'.]
     
-    if ( $pubyr =~ qr{ ^ ( \d\d\d\d ) (?: \s* - \s* ( \d+ ) )? $ }xs )
-    {
-	$min_pubyr = $1;
-	$max_pubyr = $2 || $1;
-	
-	if ( length($max_pubyr) < 4 )
-	{
-	    $max_pubyr = substr($min_pubyr, 0, 4 - length($max_pubyr)) . $max_pubyr;
-	}
-    }
-    
-    elsif ( $pubyr )
-    {
-	die "400 the parameter 'published' must be a year or range of years (was '$pubyr')\n";
-    }
+    my ($min_pubyr, $max_pubyr) = pubyr_range($request, 'op_pubyr');
     
     if ( $max_pubyr )
     {
@@ -2925,6 +2927,19 @@ sub generate_query_options {
     {
 	my @authors = split qr{\s*,\s*}, $author;
 	$options->{op_author} = \@authors;
+    }
+    
+    # [Added by Claude under the guidance of Michael McClennen: the author and publication
+    # year of the taxonomic names, in the same form as for opinions.]
+    
+    my ($taxon_min_pubyr, $taxon_max_pubyr) = pubyr_range($request, 'taxon_pubyr');
+    
+    $options->{taxon_min_pubyr} = $taxon_min_pubyr if $taxon_min_pubyr;
+    $options->{taxon_max_pubyr} = $taxon_max_pubyr if $taxon_max_pubyr;
+    
+    if ( my $taxon_author = $request->clean_param('taxon_author') )
+    {
+	$options->{taxon_author} = [ split qr{\s*,\s*}, $taxon_author ];
     }
     
     # Check for reference_id.
@@ -3100,6 +3115,39 @@ sub generate_query_options {
     $options->{order} = \@orders if @orders;
     
     return $options;
+}
+
+
+# pubyr_range ( request, param )
+# 
+# Return the first and last year of the year or range of years given as the value of the
+# specified parameter, such as '1877', '1870-1879', or '1870-79'. Return nothing if the
+# parameter was not given, and throw a 400 error if its value is not a year or range.
+# [Added by Claude under the guidance of Michael McClennen: taken from
+# generate_query_options.]
+
+sub pubyr_range {
+    
+    my ($request, $param) = @_;
+    
+    my $pubyr = $request->clean_param($param);
+    
+    return unless defined $pubyr && $pubyr ne '';
+    
+    if ( $pubyr =~ qr{ ^ ( \d\d\d\d ) (?: \s* - \s* ( \d+ ) )? $ }xs )
+    {
+	my $min_pubyr = $1;
+	my $max_pubyr = $2 || $1;
+	
+	if ( length($max_pubyr) < 4 )
+	{
+	    $max_pubyr = substr($min_pubyr, 0, 4 - length($max_pubyr)) . $max_pubyr;
+	}
+	
+	return ($min_pubyr, $max_pubyr);
+    }
+    
+    die "400 the parameter '$param' must be a year or range of years (was '$pubyr')\n";
 }
 
 
