@@ -20,7 +20,7 @@ use strict;
 use feature 'unicode_strings';
 use feature 'fc';
 
-use Test::More tests => 20;
+use Test::More tests => 21;
 
 use lib qw(lib ../lib t);
 
@@ -949,6 +949,35 @@ subtest 'all_taxa, limit, offset, count' => sub {
     
     cmp_ok( $T->get_meta('last', 'records_found'), '>', $count,
 	    "all_records also includes the variants" );
+};
+
+
+# Check limit, offset, and rowcount with 'match_name', which returns a list of records
+# rather than a statement. The count reported was the number of records on the page, and
+# with an offset the page was short or empty.
+# [Added by Claude under the guidance of Michael McClennen]
+
+subtest 'match_name with limit and offset' => sub {
+    
+    my $url = "/taxa/list.json?match_name=$MATCH_NAME&order=name";
+    
+    my @all = $T->fetch_records("$url&limit=all", "all");
+    
+    ok( @all > 10, "the pattern matches more than 10 taxa" ) || return;
+    
+    my @r = $T->fetch_records("$url&limit=5&offset=3&rowcount", "offset 3");
+    
+    is_deeply( [ record_ids(@r) ], [ record_ids(@all[3..7]) ], "offset=3 gives the 4th to 8th" );
+    is( $T->get_meta('last', 'records_found'), scalar(@all), "rowcount reports all of them" );
+    is( $T->get_meta('last', 'records_returned'), 5, "and 5 returned" );
+    
+    my $last = scalar(@all) - 2;
+    
+    @r = $T->fetch_records("$url&limit=5&offset=$last&rowcount", "last page");
+    
+    is_deeply( [ record_ids(@r) ], [ record_ids(@all[$last..$#all]) ],
+	       "the last page gives the last 2" );
+    is( $T->get_meta('last', 'records_returned'), 2, "and reports 2 returned" );
 };
 
 
