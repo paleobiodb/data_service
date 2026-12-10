@@ -746,8 +746,18 @@ sub generate_result {
 	    # unprocessed records, note that. This is wrapped in an eval to make sure
 	    # that the hook will be called even if an exception occurs.
 	    
+	    # [Changed by Claude under the guidance of Michael McClennen: with a limit
+	    # of zero, _next_record reads nothing, so the statement handle is finished
+	    # without it. It was left unfinished, and an SQL statement in the hook then
+	    # failed with "Commands out of sync".]
+	    
 	    eval {
-		if ( ref $request->{main_sth} && $ds->_next_record($request) )
+		if ( ref $request->{main_sth} && $request->{limit_zero} )
+		{
+		    $request->{main_sth}->finish;
+		}
+		
+		elsif ( ref $request->{main_sth} && $ds->_next_record($request) )
 		{
 		    my $message = "The main statement handle has unprocessed records";
 		    
