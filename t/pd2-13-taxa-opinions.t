@@ -20,7 +20,7 @@ use strict;
 use feature 'unicode_strings';
 use feature 'fc';
 
-use Test::More tests => 13;
+use Test::More tests => 14;
 
 use lib qw(lib ../lib t);
 
@@ -338,7 +338,9 @@ subtest 'taxon filters' => sub {
     
     foreach my $filter ( 'taxon_status=junior', 'taxon_status=invalid', 'rank=genus',
 			 'extant=yes', 'max_ma=20', 'interval=Miocene', 'depth=1',
-			 'taxa_created_before=2010' )
+			 'taxa_created_before=2010',
+			 # [Added by Claude under the guidance of Michael McClennen]
+			 'taxon_author=Merriam', 'taxon_pubyr=1800-1899' )
     {
 	my @t = $T->fetch_records("/taxa/list.json?base_name=$FAMILY&$filter", "taxa/list $filter");
 	my @c = $T->fetch_records("/taxa/opinions.json?base_name=$FAMILY&$filter&op_type=class",
@@ -474,6 +476,15 @@ subtest 'output blocks' => sub {
 	ok( grep( { defined $_->{$field} && $_->{$field} ne '' } @r ),
 	    "show=$block adds the field '$field'" );
     }
+    
+    # [Added by Claude under the guidance of Michael McClennen: 'show=full' includes the
+    # basis, and gives no warning. It warned of the undefined block '1.2:opinions:basis'.]
+    
+    my @f = $T->fetch_records("/taxa/opinions.json?base_name=$FAMILY&show=full", "show=full");
+    my @w = $T->get_warnings;
+    
+    ok( ! @w, "show=full gives no warnings" ) || diag("    $w[0]");
+    ok( grep( { defined $_->{bas} && $_->{bas} ne '' } @f ), "show=full adds the field 'bas'" );
 };
 
 
@@ -531,6 +542,28 @@ subtest 'opinions/list' => sub {
     
     ok( @ids > 1 && ! grep( { $ids[$_] < $ids[$_-1] } 1..$#ids ),
 	"by default, the opinions are ordered by identifier" );
+};
+
+
+# Check that 'limit=0' with 'rowcount' returns no records and the same count as a request
+# without the limit. Both operations got a 500 response, because the statement that the
+# records were to be read from was left unfinished. [Added by Claude under the guidance
+# of Michael McClennen]
+
+subtest 'limit=0' => sub {
+    
+    foreach my $url ( "/taxa/opinions.json?base_name=$FAMILY",
+		      "/opinions/list.json?op_author=$OP_AUTHOR" )
+    {
+	my @all = $T->fetch_records($url, "$url");
+	
+	my @r = $T->fetch_records("$url&limit=0&rowcount", "$url&limit=0",
+				  { no_records_ok => 1 });
+	
+	is( scalar(@r), 0, "$url&limit=0 returns no records" );
+	is( $T->get_meta('last', 'records_found'), scalar(@all),
+	    "$url&limit=0&rowcount reports the number of records" );
+    }
 };
 
 

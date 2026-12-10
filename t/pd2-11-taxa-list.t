@@ -20,7 +20,7 @@ use strict;
 use feature 'unicode_strings';
 use feature 'fc';
 
-use Test::More tests => 19;
+use Test::More tests => 20;
 
 use lib qw(lib ../lib t);
 
@@ -678,6 +678,121 @@ subtest 'published' => sub {
 };
 
 
+# Check that 'taxon_author' and 'taxon_pubyr' select the taxa whose attribution matches,
+# using the attributions of all the taxa of a family to decide which should be selected.
+# A last name must be the only author, the first of two or more, or the second of two. A
+# value with 'and' or 'et al.' must match the whole author list.
+# [Added by Claude under the guidance of Michael McClennen]
+
+subtest 'taxon_author and taxon_pubyr' => sub {
+    
+    my @all = $T->fetch_records("/taxa/list.json?base_name=$FAMILY_2&show=attr", "all");
+    
+    return unless @all;
+    
+    my %author = map { record_ids($_) => attr_author($_->{att}) } @all;
+    my %year = map { record_ids($_) => attr_year($_->{att}) } @all;
+    
+    # Choose a name that is the first of several authors, and the second of a pair.
+    
+    my ($first) = map { /^(\S+) et al[.]$/ ? $1 : () } sort values %author;
+    my ($pair) = grep { / and / } sort values %author;
+    my ($second) = $pair =~ / and (.*)/;
+    
+    ok( $first && $second, "found authors for the test" ) || return;
+    
+    my @cases = ( [ $first, sub { author_matches($_[0], $first) } ],
+		  [ $second, sub { author_matches($_[0], $second) } ],
+		  [ "$first et al.", sub { fold($_[0]) eq fold("$first et al.") } ],
+		  [ $pair, sub { fold($_[0]) eq fold($pair) } ],
+		  [ "$first,$second", sub { author_matches($_[0], $first) ||
+						author_matches($_[0], $second) } ] );
+    
+    foreach my $c ( @cases )
+    {
+	my ($value, $test) = @$c;
+	
+	my $param = $value =~ s/ /%20/gr;
+	my @expected = grep { $test->($author{$_}) } keys %author;
+	my @r = fetch_any("/taxa/list.json?base_name=$FAMILY_2&taxon_author=$param",
+			  "taxon_author=$value");
+	
+	ok( @expected, "some taxa are expected for taxon_author=$value" );
+	same_set_ok( [ record_ids(@r) ], \@expected, "taxon_author=$value selects the right taxa" );
+    }
+    
+    # Check a year, a range given in full and abbreviated, and a range with an author.
+    # The year is that of a taxon named by the first author chosen above.
+    
+    my ($year) = grep { defined } map { $year{$_} }
+	grep { author_matches($author{$_}, $first) } sort keys %year;
+    
+    ok( $year, "found a year for the test" ) || return;
+    
+    my $decade = substr($year, 0, 3);
+    
+    my @in_year = grep { ($year{$_} // 0) == $year } keys %year;
+    my @in_decade = grep { ($year{$_} // '') =~ /^$decade/ } keys %year;
+    
+    my @r = fetch_any("/taxa/list.json?base_name=$FAMILY_2&taxon_pubyr=$year", "year");
+    same_set_ok( [ record_ids(@r) ], \@in_year, "taxon_pubyr=$year selects the right taxa" );
+    
+    foreach my $range ( "${decade}0-${decade}9", "${decade}0-9" )
+    {
+	my @r = fetch_any("/taxa/list.json?base_name=$FAMILY_2&taxon_pubyr=$range", "range");
+	same_set_ok( [ record_ids(@r) ], \@in_decade, "taxon_pubyr=$range selects the right taxa" );
+    }
+    
+    my @both = grep { author_matches($author{$_}, $first) && ($year{$_} // '') =~ /^$decade/ }
+	keys %author;
+    
+    ok( @both, "some taxa are expected for the author and range" );
+    
+    @r = fetch_any("/taxa/list.json?base_name=$FAMILY_2&taxon_author=$first" .
+		   "&taxon_pubyr=${decade}0-9", "author and range");
+    same_set_ok( [ record_ids(@r) ], \@both, "taxon_author with taxon_pubyr selects both" );
+};
+
+
+# Return the author list and the year from a taxon attribution such as '(Marsh 1877)'.
+# [Added by Claude under the guidance of Michael McClennen]
+
+sub attr_author {
+    
+    my ($att) = @_;
+    
+    return '' unless defined $att;
+    
+    $att =~ s/^\(|\)$//g;
+    $att =~ s/\s*\d{4}$//;
+    
+    return $att;
+}
+
+sub attr_year {
+    
+    my ($att) = @_;
+    
+    return defined $att && $att =~ /(\d{4})\)?$/ ? $1 : undef;
+}
+
+
+# Return true if the specified last name is the only author in the given list, the first
+# of two or more, or the second of two.
+# [Added by Claude under the guidance of Michael McClennen]
+
+sub author_matches {
+    
+    my ($authors, $name) = @_;
+    
+    my $a = fold($authors);
+    my $n = fold($name);
+    
+    return $a eq $n || index($a, "$n and ") == 0 || index($a, "$n et al") == 0 ||
+	($a =~ /.* and (.*)/ && $1 eq $n);
+}
+
+
 # Check the parameters that select taxa by the dates and the people who created and
 # modified them.
 
@@ -877,7 +992,9 @@ subtest 'bad parameters' => sub {
 		  [ "name=$FAMILY&rel=foo", qr{rel}i, "bad rel" ],
 		  [ "base_name=$FAMILY&taxon_status=foo", qr{taxon_status}i, "bad taxon_status" ],
 		  [ "base_name=$FAMILY&pres=foo", qr{pres}i, "bad pres" ],
-		  [ "base_name=$FAMILY&order=foo", qr{order}i, "bad order" ] );
+		  [ "base_name=$FAMILY&order=foo", qr{order}i, "bad order" ],
+		  # [Added by Claude under the guidance of Michael McClennen]
+		  [ "base_name=$FAMILY&taxon_pubyr=foo", qr{taxon_pubyr}i, "bad taxon_pubyr" ] );
     
     foreach my $c ( @cases )
     {
