@@ -19,7 +19,7 @@ use strict;
 
 use feature 'unicode_strings';
 
-use Test::More tests => 14;
+use Test::More tests => 18;
 
 use lib qw(lib ../lib t);
 
@@ -434,6 +434,207 @@ subtest 'nav lists' => sub {
 	ok( ! @bad, "$name: the names in '$key' are accepted names of the proper rank" ) ||
 	    diag("    for example '$bad[0]{nam}'");
     }
+};
+
+
+# Check the order of the children in the block 'nav': they must be the 10 accepted
+# children with the most occurrences, ordered by name when the number is the same, which
+# are the first 10 of taxa/list in that order. [Added by Claude under the guidance of
+# Michael McClennen: the children were the 10 largest.]
+
+subtest 'nav children' => sub {
+    
+    foreach my $name ( 'Canis', 'Metazoa' )
+    {
+	my $r = fetch_one("/taxa/single.json?name=$name&show=nav", "$name show=nav");
+	
+	next unless ok( ref $r->{chl} eq 'ARRAY' && @{$r->{chl}},
+			"$name: nav has a nonempty list 'chl'" );
+	
+	my @all = $T->fetch_records("/taxa/list.json?name=$name&rel=children" .
+				    "&taxon_status=accepted&order=n_occs.desc,name.asc",
+				    "$name rel=children order=n_occs.desc");
+	
+	cmp_ok( scalar(@all), '>', 10, "$name has more than 10 children" );
+	
+	my @expected = map { $_->{nam} } grep { defined } @all[0..9];
+	my @found = map { $_->{nam} } @{$r->{chl}};
+	
+	is_deeply( \@found, \@expected, "$name: 'chl' has the 10 children with the most occurrences" );
+	
+	my @counts = map { $_->{noc} // 0 } grep { defined } @all[0..9];
+	my @unordered = grep { $counts[$_] > $counts[$_-1] } 1..$#counts;
+	
+	ok( ! @unordered, "$name: and these are in order of occurrences" );
+    }
+};
+
+
+# Check the order of the other lists of subtaxa in the block 'nav': each must hold the 10
+# accepted taxa of its rank with the most occurrences, ordered by name when the number is
+# the same, which are the first 10 of taxa/list in that order. Metazoa has more than 100
+# orders, families and genera. [Added by Claude under the guidance of Michael McClennen:
+# the lists held the 10 largest, and those three were unsorted when longer than 100.]
+
+subtest 'nav subtaxa' => sub {
+    
+    my @cases = ( [ 'Metazoa', 'phs', 'phylum' ], [ 'Metazoa', 'cls', 'class' ],
+		  [ 'Metazoa', 'ods', 'order' ], [ 'Metazoa', 'fms', 'family' ],
+		  [ 'Metazoa', 'gns', 'genus' ], [ 'Canis', 'sps', 'species' ] );
+    
+    my %nav;
+    
+    foreach my $case ( @cases )
+    {
+	my ($name, $key, $rank) = @$case;
+	
+	$nav{$name} //= fetch_one("/taxa/single.json?name=$name&show=nav", "$name show=nav");
+	
+	my $r = $nav{$name} || next;
+	
+	next unless ok( ref $r->{$key} eq 'ARRAY' && @{$r->{$key}},
+			"$name: nav has a nonempty list '$key'" );
+	
+	my @expected = $T->fetch_records("/taxa/list.json?base_name=$name&rank=$rank" .
+					 "&taxon_status=accepted&order=n_occs.desc,name.asc&limit=10",
+					 "$name rank=$rank order=n_occs.desc");
+	
+	my @found = map { $_->{nam} } @{$r->{$key}};
+	
+	is_deeply( \@found, [ map { $_->{nam} } @expected ],
+		   "$name: '$key' has the 10 taxa of rank $rank with the most occurrences" );
+    }
+};
+
+
+# Check the block 'browse', which has the fields of 'nav' other than the lists of subtaxa.
+# [Added by Claude under the guidance of Michael McClennen.]
+
+subtest 'browse block' => sub {
+    
+    my %lists = map { $_ => 1 } qw(phs cls ods fms gns sgs sps sss);
+    
+    foreach my $name ( 'Metazoa', $FAMILY, 'Canis' )
+    {
+	my $nav = fetch_one("/taxa/single.json?name=$name&show=nav", "$name show=nav") || next;
+	my $browse = fetch_one("/taxa/single.json?name=$name&show=browse", "$name show=browse")
+	    || next;
+	
+	my %expected = map { $_ => $nav->{$_} } grep { ! $lists{$_} } keys %$nav;
+	
+	ok( (grep { $lists{$_} } keys %$nav), "$name: nav has at least one list of subtaxa" );
+	ok( ref $browse->{chl} eq 'ARRAY' && @{$browse->{chl}}, "$name: browse has the children" );
+	is_deeply( $browse, \%expected, "$name: browse has the fields of nav except the lists" );
+    }
+    
+    my $r = fetch_one("/taxa/single.json?name=$FAMILY&show=classext,browse", "show=classext,browse");
+    
+    is( $r && $r->{kgl}, 'Animalia', "show=classext,browse gives the kingdom" );
+};
+
+
+# Return the number of records that the given URL would return, from its 'rowcount'.
+# [Added by Claude under the guidance of Michael McClennen.]
+
+sub count_of {
+    
+    my ($url, $label) = @_;
+    
+    local $Test::Builder::Level = $Test::Builder::Level + 1;
+    
+    $T->fetch_url("$url&rowcount&limit=0", $label) || return;
+    
+    return $T->get_meta('last', 'records_found') // 0;
+}
+
+
+# Check the numbers that the taxonomy app shows, given by the block 'counts' and by
+# 'n_children' and 'n_siblings' in the block 'browse'. Each must agree with the
+# operation that lists the records it counts. The numbers are computed by the nightly
+# table build, so they may differ if records have been entered since the build. The taxa
+# include a junior synonym, a taxon classified by an opinion about its junior synonym
+# (Bryozoa), a taxon whose parent is a junior synonym (Agastapleura), an invalid name (a
+# nomen dubium), a genus with invalid names (Stauroplegma), an invalid genus with an
+# invalid species (Agrosaurus), and a taxon with no parent (Life).
+# [Added by Claude under the guidance of Michael McClennen.]
+
+subtest 'counts block' => sub {
+    
+    my %build_time;
+    
+    foreach my $name ( 'Canis', 'Canis familiaris', 'Bryozoa', 'Ectoprocta', 'Agastapleura',
+		       'Stauroplegma brevispina', 'Stauroplegma', 'Agrosaurus', 'Life',
+		       $FAMILY )
+    {
+	my $r = fetch_one("/taxa/single.json?name=$name&show=browse,counts", "$name counts");
+	
+	next unless $r->{oid};
+	
+	my $id = $r->{oid};
+	
+	like( $r->{bld}, qr{ ^ \d\d\d\d-\d\d-\d\d \s \d\d:\d\d:\d\d $ }xs,
+	      "$name: build_time is a date and time" );
+	
+	$build_time{$r->{bld} // ''} = 1;
+	
+	is( $r->{chc} // 0,
+	    count_of("/taxa/list.json?id=$id&rel=children&taxon_status=accepted",
+		     "$name children"),
+	    "$name: n_children is the number of accepted children" );
+	
+	# The siblings do not include the taxon itself, which is one of the accepted
+	# children of its parent if it is accepted, that is if it has no accepted name.
+	
+	if ( $r->{par} )
+	{
+	    my $self = $r->{acc} ? 0 : 1;
+	    
+	    is( $r->{sbc} // 0,
+		count_of("/taxa/list.json?id=$r->{par}&rel=children&taxon_status=accepted",
+			 "$name siblings") - $self,
+		"$name: n_siblings is the number of other accepted children of the parent" );
+	}
+	
+	else
+	{
+	    is( $r->{sbc}, 0, "$name: n_siblings is zero with no parent" );
+	}
+	
+	my @opinions = $T->fetch_records("/taxa/opinions.json?id=$id&op_type=all",
+					 "$name opinions", { no_records_ok => 1 });
+	
+	is( $r->{opc} // 0, scalar(@opinions), "$name: n_opinions is the number of opinions" );
+	
+	is( $r->{rfc} // 0, count_of("/taxa/refs.json?id=$id&select=all", "$name refs"),
+	    "$name: n_refs is the number of references" );
+	
+	my ($class) = grep { $_->{otp} && $_->{otp} eq 'C' } @opinions;
+	
+	if ( $class )
+	{
+	    is( $r->{cop}, $class->{oid}, "$name: class_opinion_no is the classifying opinion" );
+	    is( $r->{coa}, $class->{oat}, "$name: class_opinion_author is its author" );
+	    is( $r->{coy}, $class->{opy}, "$name: class_opinion_pubyr is its year" );
+	}
+	
+	# The synonyms and variants are listed with the taxon itself, which they do not
+	# count.
+	
+	is( $r->{vrc} // 0,
+	    count_of("/taxa/list.json?id=$id&rel=variants", "$name variants") - 1,
+	    "$name: n_variants is the number of other spellings" );
+	
+	is( $r->{syc} // 0,
+	    count_of("/taxa/list.json?id=$id&rel=synonyms", "$name synonyms") - 1,
+	    "$name: n_synonyms is the number of synonyms" );
+	
+	is( $r->{ivc} // 0,
+	    count_of("/taxa/list.json?id=$id&rel=children&taxon_status=invalid",
+		     "$name invalid names"),
+	    "$name: n_invalid is the number of invalid names" );
+    }
+    
+    is( scalar(keys %build_time), 1, "build_time is the same for every taxon" );
 };
 
 
