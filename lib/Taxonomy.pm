@@ -5775,6 +5775,14 @@ sub taxon_joins {
     $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{TREE_TABLE}} as ipt on ipt.orig_no = $mt.immpar_no\n"
 	if $tables_hash->{ipt};
     
+    # [Added by Claude under the guidance of Michael McClennen: the attributes of the
+    # parent, for the number of siblings, and the opinion that classifies the taxon.]
+    
+    $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{ATTRS_TABLE}} as psv on psv.orig_no = $mt.senpar_no\n"
+	if $tables_hash->{psv};
+    $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{OP_CACHE}} as co on co.opinion_no = $mt.opinion_no\n"
+	if $tables_hash->{co};
+    
     if ( $tables_hash->{tt} )
     {
 	$joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{AUTH_TABLE}} as tta on tta.taxon_no = a.type_taxon_no\n";
@@ -6142,6 +6150,22 @@ sub add_ancestry {
 		      COUNTS => ['pc.phylum_count as n_phyla', 'pc.class_count as n_classes',
 				 'pc.order_count as n_orders', 'pc.family_count as n_families',
 				 'pc.genus_count as n_genera', 'pc.species_count as n_species'],
+		      # [Added by Claude under the guidance of Michael McClennen: the
+		      # numbers computed by the nightly table build that the taxonomy
+		      # app shows in its summary of a taxon, and the time of the last
+		      # build. A root taxon has no siblings. A taxon whose parent was
+		      # entered since the last build has no number of siblings, and
+		      # the number can't go below zero if a child was entered since.]
+		      TAXON_COUNTS => ['v.n_opinions', 'v.n_refs', 'v.n_synonyms', 'v.n_variants',
+				       'v.n_invalid',
+				       "(SELECT max(date) FROM last_build WHERE name in
+					 ('taxa', 'occurrences', 'collections')) as build_time"],
+		      CHILD_COUNTS => ['v.n_children',
+				       'if(t.senpar_no > 0, greatest(cast(psv.n_children as signed)
+					 - (t.accepted_no = t.orig_no), 0), 0) as n_siblings'],
+		      CLASS_OP => ['co.opinion_no as class_opinion_no',
+				   'co.author as class_opinion_author',
+				   'co.pubyr as class_opinion_pubyr'],
 		      TAPHONOMY => ['e.composition', 'e.thickness', 'e.architecture',
 				    'e.skeletal_reinforcement as reinforcement'],
 		      TAPHBASIS => ['etb.taphonomy_basis', 'etb.taphonomy_basis_no'],
@@ -6185,6 +6209,9 @@ sub add_ancestry {
 			TYPE_TAXON => ['tt'],
 			SUBGENUS => ['pl'],
 			COUNTS => ['pc'],
+			TAXON_COUNTS => ['v'],
+			CHILD_COUNTS => ['v', 'psv'],
+			CLASS_OP => ['co'],
 			TAPHONOMY => ['e'],
 			ECOSPACE => ['e'],
 			TAPHBASIS => ['etb'],

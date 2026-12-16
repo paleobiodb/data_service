@@ -94,7 +94,8 @@ sub initialize {
 	{ value => 'class', maps_to => '1.2:taxa:class' },
 	    "The classification of this taxon: phylum, class, order, family, genus.  Also",
 	    "includes the type taxon, if one is entered in the database.",
-	    "This information is also included in the C<nav> block, so do not specify both at once.",
+	    "This information is also included in the C<nav> and C<browse> blocks, so do not",
+	    "specify both at once.",
 	{ value => 'classext', maps_to => '1.2:taxa:class' },
 	    "Like C<class>, but also includes the relevant taxon identifiers.",
 	{ value => 'phylo', maps_to => '1.2:taxa:class', undocumented => 1 },
@@ -152,8 +153,19 @@ sub initialize {
 	@BASIC_1,
 	@BASIC_2,
 	{ value => 'nav', maps_to => '1.2:taxa:nav' },
-	    "Additional information for the PBDB Navigator taxon browser.",
+	    "Additional information for the PBDB Navigator taxon browser: the fields",
+	    "of the block C<browse>, and lists of the subtaxa of each rank.",
 	    "This block should only be selected if the output format is C<json>.", 
+	{ value => 'browse', maps_to => '1.2:taxa:browse' },
+	    "The information in C<nav> except for the lists of subtaxa: the parent,",
+	    "the supertaxa, the number of subtaxa of each rank, and the immediate",
+	    "children. This block should only be selected if the output format is",
+	    "C<json>.",
+	{ value => 'counts', maps_to => '1.2:taxa:counts' },
+	    "The number of opinions about this taxon, of references associated with it,",
+	    "of its synonyms, of the other spellings and combinations of its name, and",
+	    "of the invalid names within it, the opinion that classifies it, and the time",
+	    "of the last rebuild of the tables from which these are computed.",
 	@BASIC_3);
     
     $ds->define_output_map('1.2:taxa:mult_output_map' =>
@@ -451,10 +463,12 @@ sub initialize {
 	# [Changed by Claude under the guidance of Michael McClennen: the kingdom is
 	# output, as in data1.1. The query already selected it. With the block 'nav',
 	# which outputs it too, it is left out here so that it appears only once.]
-	{ output => 'kingdom', com_name => 'kgl', not_block => '1.2:taxa:nav' },
+	# [Changed by Claude under the guidance of Michael McClennen: 'nav' includes
+	# the block 'browse', which outputs the kingdom, and 'browse' may be chosen.]
+	{ output => 'kingdom', com_name => 'kgl', not_block => '1.2:taxa:browse' },
 	    "The name of the kingdom in which this taxon is classified",
 	{ output => 'kingdom_no', com_name => 'kgn', if_block => 'classext',
-	  not_block => '1.2:taxa:nav' },
+	  not_block => '1.2:taxa:browse' },
 	    "The identifier of the kingdom in which this taxon is classified.",
 	    "This is only included with the block C<classext>.",
 	{ output => 'phylum', com_name => 'phl' },
@@ -522,8 +536,12 @@ sub initialize {
 	    "The number of species within this taxon, according to the same rules",
 	    "as C<n_orders> above.");
     
-    $ds->define_block('1.2:taxa:nav' =>
-	{ select => ['SENPAR', 'IMMPAR', 'CLASS', 'COUNTS'] },
+    # [Changed by Claude under the guidance of Michael McClennen: the fields of 'nav'
+    # other than the lists of subtaxa are now in the block 'browse', which 'nav'
+    # includes. The taxonomy app uses 'browse', since it does not show the lists.]
+    
+    $ds->define_block('1.2:taxa:browse' =>
+	{ select => ['SENPAR', 'IMMPAR', 'CLASS', 'COUNTS', 'CHILD_COUNTS'] },
 	{ output => 'senpar_name', com_name => 'prl' },
 	    "The name of the parent taxon or its senior synonym if any",
 	{ output => 'senpar_rank', com_name => 'prr', data_type => 'mix' },
@@ -566,9 +584,27 @@ sub initialize {
 	    "The number of families within this taxon",
 	{ output => 'genus_count', com_name => 'gnc', data_type => 'pos' },
 	    "The number of genera within this taxon",
+	# [Added by Claude under the guidance of Michael McClennen: the taxonomy app
+	# shows these numbers in its hierarchy display, and fetched them separately.
+	# They are computed by the nightly table build.]
+	{ output => 'n_children', com_name => 'chc', data_type => 'pos' },
+	    "The number of accepted taxa whose parent is this taxon, or its senior",
+	    "synonym if it is a junior synonym. This is computed when the taxonomy",
+	    "tables are rebuilt, which is normally done each night, and is not present",
+	    "for a taxon entered since then.",
+	{ output => 'n_siblings', com_name => 'sbc', data_type => 'pos' },
+	    "The number of other accepted taxa whose parent is the parent of this taxon,",
+	    "given by the field C<parent_no>. It is zero for a taxon that has no parent.",
+	    "This is computed when the taxonomy tables are rebuilt, as above.",
     
 	{ output => 'children', com_name => 'chl', sub_record => '1.2:taxa:subtaxon' },
-	    "The immediate children of this taxonomic concept, if any",
+	    "The immediate children of this taxonomic concept, if any. At most 10 are",
+	    "listed, those with the most occurrences; those with the same number are",
+	    "listed by name. The lists of subtaxa in the block C<nav> are chosen the",
+	    "same way.");
+    
+    $ds->define_block('1.2:taxa:nav' =>
+	{ include => '1.2:taxa:browse' },
 	{ output => 'phylum_list', com_name => 'phs', sub_record => '1.2:taxa:subtaxon' },
 	    "A list of the phyla within this taxonomic concept",
 	{ output => 'class_list', com_name => 'cls', sub_record => '1.2:taxa:subtaxon' },
@@ -585,6 +621,47 @@ sub initialize {
 	    "A list of the species within this taxonomic concept",
  	{ output => 'subspecies_list', com_name => 'sss', sub_record => '1.2:taxa:subtaxon' },
 	    "A list of the subspecies within this taxonomic concept");
+    
+    # [Added by Claude under the guidance of Michael McClennen: the taxonomy app shows
+    # these numbers in the headers of the sections of its summary of a taxon, and
+    # fetches the lists only when a section is opened.]
+    
+    $ds->define_block('1.2:taxa:counts' =>
+	{ select => ['TAXON_COUNTS', 'CLASS_OP'] },
+	{ output => 'n_opinions', com_name => 'opc', data_type => 'pos' },
+	    "The number of opinions about this taxon, as listed by",
+	    "L<taxa/opinions|node:taxa/opinions> with C<op_type=all>. This is computed",
+	    "when the taxonomy tables are rebuilt, which is normally done each night,",
+	    "and is not present for a taxon entered since then.",
+	{ output => 'n_refs', com_name => 'rfc', data_type => 'pos' },
+	    "The number of references associated with this taxon, as listed by",
+	    "L<taxa/refs|node:taxa/refs> with C<select=all>. This is computed when the",
+	    "taxonomy tables are rebuilt, as above.",
+	{ output => 'n_synonyms', com_name => 'syc', data_type => 'pos' },
+	    "The number of other taxa in this taxon's synonym group, as listed by",
+	    "L<taxa/list|node:taxa/list> with C<rel=synonyms>, which lists each of them",
+	    "once. This is computed when the taxonomy tables are rebuilt, as above.",
+	{ output => 'n_variants', com_name => 'vrc', data_type => 'pos' },
+	    "The number of other spellings and combinations of this taxon's name, as",
+	    "listed by L<taxa/list|node:taxa/list> with C<rel=variants>. This is",
+	    "computed when the taxonomy tables are rebuilt, as above.",
+	{ output => 'n_invalid', com_name => 'ivc', data_type => 'pos' },
+	    "The number of invalid names, such as nomina dubia, whose parent is this",
+	    "taxon, as listed by L<taxa/list|node:taxa/list> with C<rel=children> and",
+	    "C<taxon_status=invalid>. This is computed when the taxonomy tables are",
+	    "rebuilt, as above.",
+	{ output => 'class_opinion_no', com_name => 'cop' },
+	    "The identifier of the opinion that classifies this taxon. It may be an",
+	    "opinion about one of its junior synonyms.",
+	{ output => 'class_opinion_author', com_name => 'coa' },
+	    "The author(s) of the opinion that classifies this taxon",
+	{ output => 'class_opinion_pubyr', com_name => 'coy' },
+	    "The year in which the opinion that classifies this taxon was published",
+	{ output => 'build_time', com_name => 'bld' },
+	    "The time at which the taxonomy, occurrence, and collection tables were last",
+	    "rebuilt, whichever was latest. The numbers of opinions and references were",
+	    "computed then, and lists of records stored by a client may be out of date if",
+	    "it has changed since they were fetched.");
     
     $ds->define_block('1.2:taxa:img' =>
 	{ select => 'image_no' },
@@ -2244,7 +2321,11 @@ sub get_taxon {
     
     # If we were asked for 'nav' info, add the necessary fields.
     
-    if ( $request->has_block('nav') )
+    # [Changed by Claude under the guidance of Michael McClennen: the block 'browse',
+    # which 'nav' includes, gets the supertaxa and the children, and only 'nav' gets
+    # the lists of subtaxa.]
+    
+    if ( $request->has_block('1.2:taxa:browse') )
     {
 	# First get taxon records for all of the relevant supertaxa.
 	
@@ -2279,9 +2360,14 @@ sub get_taxon {
 	    ($r->{parent_txn}) = $taxonomy->list_taxa_simple($parent_no, { fields => ['SIMPLE','SIZE'] });
 	}
 	
-	# Then add the various lists of subtaxa.
+	# Then add the immediate children, and with 'nav' the various lists of subtaxa.
 	
 	my $data = ['SIMPLE','SIZE','APP'];
+	
+	$r->{children} =
+	    [ $taxonomy->list_taxa('children', $taxon_no, { limit => 10, order => 'n_occs.desc,name.asc', status => 'accepted', fields => $data } ) ];
+	
+	return 1 unless $request->has_block('1.2:taxa:nav');
 	
 	my $numeric_rank;
 	
@@ -2301,53 +2387,53 @@ sub get_taxon {
 	# empty. The tests that leave a long list unsorted used field names that the
 	# record does not have, and the genus list tested the number of orders.]
 	
+	# [Changed by Claude under the guidance of Michael McClennen: each list holds
+	# the 10 taxa with the most occurrences, not the 10 largest, and those with the
+	# same number are ordered by name. The taxonomy app shows the children first in
+	# its hierarchy display. The lists of orders, families and genera were left
+	# unsorted when there were more than 100; sorting them takes no noticeable time.]
+	
 	unless ( $r->{phylum_no} or $numeric_rank <= 20 )
 	{
 	    $r->{phylum_list} = [ $taxonomy->list_taxa('all_children', $taxon_no,
-						     { limit => 10, order => 'size.desc', rank => 20, status => 'accepted', fields => $data } ) ];
+						     { limit => 10, order => 'n_occs.desc,name.asc', rank => 20, status => 'accepted', fields => $data } ) ];
 	}
 	
 	unless ( $r->{class_no} or $numeric_rank <= 17 )
 	{
 	    $r->{class_list} = [ $taxonomy->list_taxa('all_children', $taxon_no, 
-						    { limit => 10, order => 'size.desc', rank => 17, status => 'accepted', fields => $data } ) ];
+						    { limit => 10, order => 'n_occs.desc,name.asc', rank => 17, status => 'accepted', fields => $data } ) ];
 	}
 	
 	unless ( $r->{order_no} or $numeric_rank <= 13 )
 	{
-	    my $order = defined $r->{n_orders} && $r->{n_orders} > 100 ? undef : 'size.desc';
 	    $r->{order_list} = [ $taxonomy->list_taxa('all_children', $taxon_no, 
-						    { limit => 10, order => $order, rank => 13, status => 'accepted', fields => $data } ) ];
+						    { limit => 10, order => 'n_occs.desc,name.asc', rank => 13, status => 'accepted', fields => $data } ) ];
 	}
 	
 	unless ( $r->{family_no} or $numeric_rank <= 9 )
 	{
-	    my $order = defined $r->{n_families} && $r->{n_families} > 100 ? undef : 'size.desc';
 	    $r->{family_list} = [ $taxonomy->list_taxa('all_children', $taxon_no, 
-						     { limit => 10, order => $order, rank => 9, status => 'accepted', fields => $data } ) ];
+						     { limit => 10, order => 'n_occs.desc,name.asc', rank => 9, status => 'accepted', fields => $data } ) ];
 	}
 	
 	if ( $numeric_rank > 5 )
 	{
-	    my $order = defined $r->{n_genera} && $r->{n_genera} > 100 ? undef : 'size.desc';
 	    $r->{genus_list} = [ $taxonomy->list_taxa('all_children', $taxon_no,
-						    { limit => 10, order => $order, rank => 5, status => 'accepted', fields => $data } ) ];
+						    { limit => 10, order => 'n_occs.desc,name.asc', rank => 5, status => 'accepted', fields => $data } ) ];
 	}
 	
 	if ( $numeric_rank == 5 )
 	{
 	    $r->{subgenus_list} = [ $taxonomy->list_taxa('all_children', $taxon_no,
-						       { limit => 10, order => 'size.desc', rank => 4, status => 'accepted', fields => $data } ) ];
+						       { limit => 10, order => 'n_occs.desc,name.asc', rank => 4, status => 'accepted', fields => $data } ) ];
 	}
 	
 	if ( $numeric_rank == 5 or $numeric_rank == 4 )
 	{
 	    $r->{species_list} = [ $taxonomy->list_taxa('all_children', $taxon_no,
-						       { limit => 10, order => 'size.desc', rank => 3, status => 'accepted', fields => $data } ) ];
+						       { limit => 10, order => 'n_occs.desc,name.asc', rank => 3, status => 'accepted', fields => $data } ) ];
 	}
-	
-	$r->{children} = 
-	    [ $taxonomy->list_taxa('children', $taxon_no, { limit => 10, order => 'size.desc', status => 'accepted', fields => $data } ) ];
     }
     
     return 1;
@@ -4315,7 +4401,10 @@ sub process_taxon_ids {
 	}
     }
     
-    foreach my $f ( qw(opinion_no) )
+    # [Changed by Claude under the guidance of Michael McClennen: added
+    # class_opinion_no, from the block 'counts'.]
+    
+    foreach my $f ( qw(opinion_no class_opinion_no) )
     {
 	$record->{$f} = generate_identifier('OPN', $record->{$f}) if defined $record->{$f};
 	# $record->{$f} = $record->{$f} ? "$IDP{OPN}:$record->{$f}" : '';
