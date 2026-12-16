@@ -4345,8 +4345,13 @@ sub computeAttrsTable {
 				taxon_size int unsigned,
 				extant_size int unsigned,
 				invalid_size int unsigned,
-				n_occs int unsigned not null,
-				n_colls int unsigned not null,
+				n_occs int unsigned not null default '0',
+				n_colls int unsigned not null default '0',
+				n_refs int unsigned not null default '0',
+				n_opinions int unsigned not null default '0',
+				n_children int unsigned not null default '0',
+				n_invalid int unsigned not null default '0',
+				n_variants int unsigned not null default '0',
 				min_body_mass float,
 				max_body_mass float,
 				precise_age boolean,
@@ -4367,6 +4372,9 @@ sub computeAttrsTable {
     # Prime the new table with values from the authorities table and
     # tree table.
     
+    # [Changed by Claude under the guidance of Michael McClennen: n_synonyms is the number
+    # of other taxonomic concepts in the synonym group, so it starts at 0 rather than 1.]
+    
     logMessage(2, "    seeding table with initial taxon information...");
     
     $sql = "    INSERT IGNORE INTO $ATTRS_WORK 
@@ -4378,7 +4386,7 @@ sub computeAttrsTable {
 			if(t.accepted_no = t.synonym_no, 1, 0) as is_valid,
 			if(t.synonym_no = t.orig_no, 1, 0) as is_senior,
 			sum(if(a.extant = 'yes', 1, if(a.extant = 'no', 0, null))) as is_extant,
-			1, 0, 0, 0, 0, 0, 0, 0, 0, 0, if(a.preservation = 'trace', 1, 0),
+			0, 0, 0, 0, 0, 0, 0, 0, 0, 0, if(a.preservation = 'trace', 1, 0),
 			if(a.form_taxon = 'yes', 1, 0)
 		FROM $auth_table as a JOIN $TREE_WORK as t using (orig_no)
 		GROUP BY a.orig_no";
@@ -4391,6 +4399,96 @@ sub computeAttrsTable {
 		SET is_extant = 1 WHERE is_extant > 1";
     
     $result = $dbh->do($sql);
+    
+    # Add counts of references and opinions.
+    
+    logMessage(2, "    adding reference and opinion counts...");
+    
+    # [Added by Claude under the guidance of Michael McClennen: the number of references
+    # of each taxonomic concept, counting those that taxa/refs lists for it: those of its
+    # names, of the opinions about it and of the one that classifies it, which may be
+    # about a junior synonym, of the occurrences and specimens identified as it, and of
+    # the collections of those occurrences. Only the current identification of each
+    # occurrence and specimen counts, as in taxa/refs. A reference is counted once,
+    # however many of these give it.]
+    
+    $sql = "    UPDATE $ATTRS_WORK as v JOIN
+		(SELECT orig_no, count(*) as n_refs
+		 FROM (SELECT orig_no, reference_no FROM $auth_table
+			WHERE reference_no > 0
+		    UNION SELECT orig_no, reference_no FROM $opinion_cache
+			WHERE reference_no > 0
+		    UNION SELECT t.orig_no, o.reference_no FROM $TREE_WORK as t
+			JOIN $opinion_cache as o using (opinion_no)
+			WHERE o.reference_no > 0
+		    UNION SELECT orig_no, reference_no FROM $OCC_MATRIX
+			WHERE reference_no > 0 and latest_ident
+		    UNION SELECT m.orig_no, c.reference_no FROM $OCC_MATRIX as m
+			JOIN $TABLE{COLLECTION_MATRIX} as c using (collection_no)
+			WHERE c.reference_no > 0 and m.latest_ident
+		    UNION SELECT orig_no, reference_no FROM $TABLE{SPECIMEN_MATRIX}
+			WHERE reference_no > 0 and latest_ident) as base
+		 WHERE orig_no > 0
+		 GROUP BY orig_no) as rc using (orig_no)
+		SET v.n_refs = rc.n_refs";
+    
+    $result = $dbh->do($sql);
+    
+    logMessage(2, "      updated $result rows with reference counts.");
+    
+    # [Added by Claude under the guidance of Michael McClennen: the number of opinions
+    # about each taxonomic concept, as taxa/opinions lists them with 'op_type=all'. They
+    # include the opinion that classifies it, which may be about a junior synonym.]
+    
+    $sql = "    UPDATE $ATTRS_WORK as v JOIN
+		(SELECT orig_no, count(*) as n_opinions
+		 FROM (SELECT orig_no, opinion_no FROM $opinion_cache
+		    UNION SELECT orig_no, opinion_no FROM $TREE_WORK
+			WHERE opinion_no > 0) as base
+		 GROUP BY orig_no) as oc using (orig_no)
+		SET v.n_opinions = oc.n_opinions";
+    
+    $result = $dbh->do($sql);
+    
+    logMessage(2, "      updated $result rows with opinion counts.");
+    
+    # Add counts of children, invalid names and variants.
+    
+    logMessage(2, "    adding child, invalid name and variant counts...");
+    
+    # [Added by Claude under the guidance of Michael McClennen: the number of accepted
+    # children and the number of invalid names (nomina dubia etc.) directly under each
+    # taxonomic concept, as taxa/list lists them with 'rel=children' and 'taxon_status'
+    # set to 'accepted' or 'invalid'. They are counted under the senior synonym, and each
+    # member of a synonym group gets the counts of its senior.]
+    
+    $sql = "    UPDATE $ATTRS_WORK as v JOIN $TREE_WORK as t using (orig_no) JOIN
+		(SELECT senpar_no,
+			sum(accepted_no = orig_no) as n_children,
+			sum(accepted_no <> synonym_no) as n_invalid
+		 FROM $TREE_WORK
+		 WHERE senpar_no > 0
+		 GROUP BY senpar_no) as cc on cc.senpar_no = t.synonym_no
+		SET v.n_children = cc.n_children,
+		    v.n_invalid = cc.n_invalid";
+    
+    $result = $dbh->do($sql);
+    
+    logMessage(2, "      updated $result rows with child and invalid name counts.");
+    
+    # [Added by Claude under the guidance of Michael McClennen: the number of other
+    # spellings and combinations of the name of each taxonomic concept, as taxa/list lists
+    # them with 'rel=variants', not counting the name itself.]
+    
+    $sql = "    UPDATE $ATTRS_WORK as v JOIN
+		(SELECT orig_no, count(*) - 1 as n_variants
+		 FROM $auth_table
+		 GROUP BY orig_no) as vc using (orig_no)
+		SET v.n_variants = vc.n_variants";
+    
+    $result = $dbh->do($sql);
+    
+    logMessage(2, "      updated $result rows with variant counts.");
     
     # Test whether the $OCC_TAXON table exists and has any entries in it.  If
     # so, add information from that table into $ATTRS_WORK.
@@ -4546,12 +4644,15 @@ sub computeAttrsTable {
     
     # First coalesce the attributes of junior synonyms with their seniors at the lowest level.
     
+    # [Changed by Claude under the guidance of Michael McClennen: n_synonyms does not
+    # count the senior synonym itself.]
+    
     $sql = "
 		UPDATE $ATTRS_WORK as v JOIN 
 		(SELECT t.synonym_no,
 			max(v.is_extant) as is_extant,
 			sum(v.n_occs) as n_occs,
-			count(*) as n_synonyms,
+			count(*) - 1 as n_synonyms,
 			min(v.min_body_mass) as min_body_mass,
 			max(v.max_body_mass) as max_body_mass,
 			min(v.is_trace) as is_trace,
@@ -4632,11 +4733,15 @@ sub computeAttrsTable {
 	# The attributes invalid_children and invalid_size must be computed by counting invalid
 	# children, so we do that in this statement as well.
 	
+	# [Changed by Claude under the guidance of Michael McClennen: n_synonyms no longer
+	# counts the taxon itself, so 1 is added to count each invalid child with its
+	# synonyms.]
+	
 	my $sql = "
 		UPDATE $ATTRS_WORK as v JOIN
 		(SELECT t.immpar_no,
 			sum(v.n_occs) as n_occs_sum,
-			sum(if(v.is_valid, 0, v.n_synonyms)) as invalid_children_sum,
+			sum(if(v.is_valid, 0, v.n_synonyms + 1)) as invalid_children_sum,
 			sum(v.invalid_size) as invalid_size_sum
 		 FROM $ATTRS_WORK as v JOIN $TREE_WORK as t using (orig_no)
 		 WHERE t.depth = $child_depth and v.is_senior
@@ -4653,6 +4758,9 @@ sub computeAttrsTable {
 	# because each parent taxon together with all of its synonyms should be counted as a
 	# single taxon. If we added the parent above then taxa with synonyms would be over-counted.
 	
+	# [Changed by Claude under the guidance of Michael McClennen: n_synonyms does not
+	# count the senior synonym itself.]
+	
 	$sql = "
 		UPDATE $ATTRS_WORK as v JOIN 
 		(SELECT t.synonym_no,
@@ -4665,7 +4773,7 @@ sub computeAttrsTable {
 			sum(v.invalid_size) as invalid_size_sum,
 			sum(not v.is_valid) as invalid_count,
 			sum(v.n_occs) as n_occs_sum,
-			count(*) as n_synonyms,
+			count(*) - 1 as n_synonyms,
 			min(v.min_body_mass) as min_body_mass,
 			max(v.max_body_mass) as max_body_mass,
 			min(v.is_trace) as is_trace,
