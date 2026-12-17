@@ -6163,9 +6163,14 @@ sub add_ancestry {
 		      CHILD_COUNTS => ['v.n_children',
 				       'if(t.senpar_no > 0, greatest(cast(psv.n_children as signed)
 					 - (t.accepted_no = t.orig_no), 0), 0) as n_siblings'],
+		      # [Added by Claude under the guidance of Michael McClennen: the
+		      # opinion that sets the spelling of the name, from the names
+		      # table, if it is not the one that classifies the taxon.]
 		      CLASS_OP => ['co.opinion_no as class_opinion_no',
 				   'co.author as class_opinion_author',
-				   'co.pubyr as class_opinion_pubyr'],
+				   'co.pubyr as class_opinion_pubyr',
+				   'if(nn.opinion_no > 0 and nn.opinion_no <> t.opinion_no,
+				     nn.opinion_no, null) as spelling_opinion_no'],
 		      TAPHONOMY => ['e.composition', 'e.thickness', 'e.architecture',
 				    'e.skeletal_reinforcement as reinforcement'],
 		      TAPHBASIS => ['etb.taphonomy_basis', 'etb.taphonomy_basis_no'],
@@ -6211,7 +6216,7 @@ sub add_ancestry {
 			COUNTS => ['pc'],
 			TAXON_COUNTS => ['v'],
 			CHILD_COUNTS => ['v', 'psv'],
-			CLASS_OP => ['co'],
+			CLASS_OP => ['co', 'nn'],
 			TAPHONOMY => ['e'],
 			ECOSPACE => ['e'],
 			TAPHBASIS => ['etb'],

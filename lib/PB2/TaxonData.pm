@@ -657,6 +657,9 @@ sub initialize {
 	    "The author(s) of the opinion that classifies this taxon",
 	{ output => 'class_opinion_pubyr', com_name => 'coy' },
 	    "The year in which the opinion that classifies this taxon was published",
+	{ output => 'spelling_opinion_no', com_name => 'spn' },
+	    "The identifier of the opinion that sets the spelling of this taxon's name,",
+	    "if it is not the opinion that classifies the taxon.",
 	{ output => 'build_time', com_name => 'bld' },
 	    "The time at which the taxonomy, occurrence, and collection tables were last",
 	    "rebuilt, whichever was latest. The numbers of opinions and references were",
@@ -4402,9 +4405,9 @@ sub process_taxon_ids {
     }
     
     # [Changed by Claude under the guidance of Michael McClennen: added
-    # class_opinion_no, from the block 'counts'.]
+    # class_opinion_no and spelling_opinion_no, from the block 'counts'.]
     
-    foreach my $f ( qw(opinion_no class_opinion_no) )
+    foreach my $f ( qw(opinion_no class_opinion_no spelling_opinion_no) )
     {
 	$record->{$f} = generate_identifier('OPN', $record->{$f}) if defined $record->{$f};
 	# $record->{$f} = $record->{$f} ? "$IDP{OPN}:$record->{$f}" : '';
