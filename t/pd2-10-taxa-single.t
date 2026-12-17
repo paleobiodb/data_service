@@ -617,6 +617,23 @@ subtest 'counts block' => sub {
 	    is( $r->{coy}, $class->{opy}, "$name: class_opinion_pubyr is its year" );
 	}
 	
+	# The opinion that sets the spelling of the name is given only if it is not the
+	# classifying opinion. Bryozoa is known to have one.
+	
+	if ( $r->{spn} )
+	{
+	    my ($spelling) = grep { $_->{oid} eq $r->{spn} } @opinions;
+	    
+	    isnt( $r->{spn}, $r->{cop}, "$name: spelling_opinion_no is not the classifying opinion" );
+	    ok( $spelling && $spelling->{nam} eq $r->{nam},
+		"$name: spelling_opinion_no is an opinion about this name" );
+	}
+	
+	elsif ( $name eq 'Bryozoa' )
+	{
+	    fail( "$name: has spelling_opinion_no" );
+	}
+	
 	# The synonyms and variants are listed with the taxon itself, which they do not
 	# count.
 	
