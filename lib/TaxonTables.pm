@@ -4850,6 +4850,13 @@ sub computeAttrsTable {
 	    
 	    next if $coalesce{$orig_no}{precise_age} and not $row->{precise_age};
 	    
+	    # [Added by Claude under the guidance of Michael McClennen: a row with no
+	    # ages must not be merged into the coalesce cell. An undefined value
+	    # compares as less than any age, so its empty last appearance would replace
+	    # the one already recorded.]
+	    
+	    next unless defined $row->{first_early_age};
+	    
 	    # If the age bounds are outside what is already recorded in the
 	    # coalesce cell, set the new bounds and representative
 	    # occurrences.
