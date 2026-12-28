@@ -5793,8 +5793,25 @@ sub taxon_joins {
 	if $tables_hash->{vt} || $tables_hash->{e};
     $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{ATTRS_TABLE}} as v on v.orig_no = $mt.orig_no\n"
 	if $tables_hash->{v};
-    $joins .= "\t\tLEFT JOIN $TABLE{INTERVAL_MAP} as app on app.early_age = v.first_early_age
-		and app.late_age = v.last_late_age and app.scale_no = 1\n"
+    # [Changed by Claude under the guidance of Michael McClennen: the first and last
+    # appearances are each named by the smallest interval that contains its whole range
+    # of ages, 'appf' for the first and 'appl' for the last. The names were those of the
+    # intervals containing the earliest and the latest age, which could be older or
+    # younger than anything the occurrences were dated to: a taxon known only from the
+    # Raikkula stage (440.8-438.8 Ma) was said to range from the Rhuddanian. A range that
+    # no series contains is named by 'process_ages' in PB2/TaxonData.pm instead.]
+    
+    # $joins .= "\t\tLEFT JOIN $TABLE{INTERVAL_MAP} as app
+    # 		on app.early_age = v.first_early_age
+    # 		and app.late_age = v.last_late_age and app.scale_no = 1\n"
+    # 	if $tables_hash->{app};
+    
+    $joins .= "\t\tLEFT JOIN $TABLE{INTERVAL_MAP} as appf
+		on appf.early_age = v.first_early_age
+		and appf.late_age = v.first_late_age and appf.scale_no = 1
+		LEFT JOIN $TABLE{INTERVAL_MAP} as appl
+		on appl.early_age = v.last_early_age
+		and appl.late_age = v.last_late_age and appl.scale_no = 1\n"
 	if $tables_hash->{app};
     $joins .= "\t\tLEFT JOIN $TABLE{$taxonomy->{NAMES_TABLE}} as n on n.taxon_no = $mt.spelling_no\n"
 	if $tables_hash->{n};
@@ -6132,7 +6149,19 @@ sub add_ancestry {
 			      'v.first_late_age as firstapp_la',
 			      'v.last_early_age as lastapp_ea',
 			      'v.last_late_age as lastapp_la', # ],
-			      'app.early_interval', 'app.late_interval'],
+			      # [Changed by Claude under the guidance of Michael
+			      # McClennen: see the joins of 'appf' and 'appl'. The
+			      # numbers of the intervals are used by 'process_ages'
+			      # in PB2/TaxonData.pm.]
+			      # 'app.early_interval', 'app.late_interval'],
+			      'appf.cx_interval as early_interval',
+			      'appf.cx_int_no as early_cx_no',
+			      'appf.early_int_no as early_start_no',
+			      'appf.late_int_no as early_end_no',
+			      'appl.cx_interval as late_interval',
+			      'appl.cx_int_no as late_cx_no',
+			      'appl.early_int_no as late_start_no',
+			      'appl.late_int_no as late_end_no'],
 		      ATTR => ['v.pubyr', 'v.attribution as taxon_attr'],
 		      OP_ATTR => ['cv.pubyr as taxon_pubyr', 'cv.attribution as taxon_attr', 
 				  'pv.pubyr as parent_pubyr', 'pv.attribution as parent_attr'],

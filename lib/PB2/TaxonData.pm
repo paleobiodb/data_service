@@ -28,6 +28,11 @@ use TaxonDefs qw(%TAXON_RANK %RANK_STRING %TAXONOMIC_STATUS %NOMENCLATURAL_STATU
 use ExternalIdent qw(generate_identifier %IDP VALID_IDENTIFIER);
 use Taxonomy;
 
+# [Added by Claude under the guidance of Michael McClennen: for naming the first and
+# last appearances in 'process_ages'.]
+
+use IntervalBase qw(int_type int_name int_record);
+
 use Moo::Role;
 
 
@@ -4662,7 +4667,53 @@ sub process_ages {
 	}
     }
     
+    # [Added by Claude under the guidance of Michael McClennen: the first and the last
+    # appearance are each named by the smallest interval that contains its range of
+    # ages (see the joins of 'appf' and 'appl' in Taxonomy.pm). If that interval is
+    # larger than a series, the range is named instead by the series at its two ends,
+    # such as 'Wenlock-Ludlow', rather than by the whole period.]
+    
+    foreach my $which ( qw(early late) )
+    {
+	my $cx_no = $record->{"${which}_cx_no"};
+	
+	next unless defined $cx_no;
+	next if $cx_no && (int_type($cx_no) // '') =~ /^(?:age|epoch)$/;
+	
+	my $start = series_name($record->{"${which}_start_no"});
+	my $end = series_name($record->{"${which}_end_no"});
+	
+	if ( $start && $end )
+	{
+	    $record->{"${which}_interval"} = $start eq $end ? $start : "$start-$end";
+	}
+    }
+    
     $record->{ages_processed} = 1;
+}
+
+
+# series_name ( interval_no )
+#
+# [Added by Claude under the guidance of Michael McClennen: return the name of the series
+# (epoch) of the international time scale that contains the given interval, or of the
+# interval itself if it is a series or is not part of one, such as a Precambrian period.]
+
+sub series_name {
+    
+    my ($interval_no) = @_;
+    
+    return unless $interval_no;
+    
+    my $type = int_type($interval_no) or return;
+    
+    if ( $type eq 'age' )
+    {
+	my $record = int_record($interval_no);
+	$interval_no = $record && $record->{parent_no} or return;
+    }
+    
+    return int_name($interval_no);
 }
 
 

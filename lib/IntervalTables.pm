@@ -166,10 +166,23 @@ sub buildIntervalMap {
     
     logMessage(2, "    computing endpoints...");
     
+    # [Changed by Claude under the guidance of Michael McClennen: early ages are used as
+    # well. An age that is the base of some interval but the top of none, such as 486.4
+    # Ma (the base of the Tremadoc), had no entries, and the taxa whose first or last
+    # appearance began or ended there got no interval names.]
+    
+    # $sql = "    INSERT IGNORE into $INTERVAL_MAP_WORK (scale_no, early_age, late_age)
+    # 		SELECT 1, i.late_age, j.late_age
+    # 		FROM $TABLE{INTERVAL_DATA} as i cross join $TABLE{INTERVAL_DATA} as j
+    # 		WHERE i.late_age >= j.late_age";
+    
     $sql = "    INSERT IGNORE into $INTERVAL_MAP_WORK (scale_no, early_age, late_age)
-		SELECT 1, i.late_age, j.late_age
-		FROM $TABLE{INTERVAL_DATA} as i cross join $TABLE{INTERVAL_DATA} as j
-		WHERE i.late_age >= j.late_age";
+		SELECT 1, i.age, j.age
+		FROM (SELECT early_age as age FROM $TABLE{INTERVAL_DATA}
+		      UNION SELECT late_age FROM $TABLE{INTERVAL_DATA}) as i
+		    cross join (SELECT early_age as age FROM $TABLE{INTERVAL_DATA}
+		      UNION SELECT late_age FROM $TABLE{INTERVAL_DATA}) as j
+		WHERE i.age >= j.age";
     
     $result = $dbh->do($sql);
     
