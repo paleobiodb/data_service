@@ -4863,12 +4863,25 @@ sub computeAttrsTable {
 	    
 	    my $coalesce = $coalesce{$orig_no};
 	    
-	    if ( $row->{first_early_age} > $coalesce->{first_early_age} )
+	    # [Changed by Claude under the guidance of Michael McClennen: an age is also
+	    # set if the coalesce cell has none, as for the last appearance below. An
+	    # undefined value compares as 0, so a first appearance ending at the present
+	    # (0 Ma) was never recorded, nor was its occurrence: the genus Phylactellina,
+	    # whose only species is dated to the Cenozoic, was left with no
+	    # 'first_late_age'.]
+	    
+	    # if ( $row->{first_early_age} > $coalesce->{first_early_age} )
+	    
+	    if ( $row->{first_early_age} > $coalesce->{first_early_age} ||
+		 !defined $coalesce->{first_early_age} )
 	    {
 		$coalesce->{first_early_age} = $row->{first_early_age};
 	    }
 	    
-	    if ( $row->{first_late_age} > $coalesce->{first_late_age} )
+	    # if ( $row->{first_late_age} > $coalesce->{first_late_age} )
+	    
+	    if ( $row->{first_late_age} > $coalesce->{first_late_age} ||
+		 !defined $coalesce->{first_late_age} )
 	    {
 		$coalesce->{first_late_age} = $row->{first_late_age};
 		$coalesce->{early_occ} = $row->{early_occ};
